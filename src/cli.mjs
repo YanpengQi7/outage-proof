@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { brief } from "./brief.mjs";
+import { startCommand } from "./detect.mjs";
+import { inspect, isLocal } from "./runner.mjs";
+
+const HELP = `Usage: outage-proof [options] [-- start command]
+
+Run it in your app's folder. It starts copies of the app, breaks each service
+the app connects to, and reports what goes down. Run it again after a fix to compare.
+
+The copies use the real services in your app's settings. Never point it at production.
+
+  --path <path>      Test this path. Repeat for more. Default: found automatically
+  --header <k: v>    Send this header, e.g. for authentication. Repeat for more
+  --faults <list>    down,hang,slow. Default: down,hang
+  --config <file>    Read options from a JSON file
+  --fresh            Ignore the previous report
+  --help`;
+const args = process.argv.slice(2), split = args.indexOf("--"), flags = split < 0 ? args : args.slice(0, split);
+const cli = { path: [], header: [] };
+for (let i = 0; i < flags.length; i++) {
+  const name = flags[i].replace(/^--/, "");
+  if (name === "help" || name === "fresh") cli[name] = true;
+  else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
+  else if (["faults", "config"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
+  else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
+}
+if (cli.help) { console.log(HELP); process.exit(0); }
+
+const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
+const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
+const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow" };
+const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s" };
+
+try {
+  const file = cli.config ? JSON.parse(readFileSync(cli.config, "utf8")) : {};
+  const cwd = resolve(cli.config ? dirname(cli.config) : ".", file.cwd ?? ".");
+  const out = join(cwd, ".outage-proof"), saved = join(out, "report.json");
+  const before = !cli.fresh && existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : undefined;
+  const headers = Object.fromEntries(cli.header.map(h => [h.slice(0, h.indexOf(":")).trim().toLowerCase(), h.slice(h.indexOf(":") + 1).trim()]));
+  const config = {
+    parallel: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 3))), ...file, cwd,
+    start: split >= 0 ? args.slice(split + 1).join(" ") : file.start ?? startCommand(cwd),
+    headers: { ...file.headers, ...headers },
+    probes: cli.path.length ? cli.path : file.probes ?? before?.map.probes.map(p => p.path),
+    ...(cli.faults && { faults: cli.faults.split(",") }),
+  };
+  console.log(`${dim("start")}  ${config.start}`);
+  const report = await inspect(config, event => {
+    if (event.type === "map") {
+      console.log(`${dim("found")}  ${event.map.probes.length} endpoints to test`);
+      for (const p of event.map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
+      const total = event.scenarios, remote = [...new Set(event.map.probes.flatMap(p => p.dependencies))].filter(d => !isLocal(d));
+      if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
+      console.log(total ? `${dim("test")}   ${total} outages\n` : `\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
+    } else {
+      const { dependency, fault, findings } = event.result, when = `When ${dependency} ${WORDS[fault]}`;
+      if (!findings.length) console.log(`${green("ok")}     ${when}, the app copes`);
+      for (const f of findings) {
+        console.log(`${f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when}, ${TITLE[f.kind]}`);
+        if (f.crash?.origin.length) console.log(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${(f.crash.origin.some(l => !l.includes("node_modules")) ? f.crash.origin.filter(l => !l.includes("node_modules")).slice(0, 1) : f.crash.origin.slice(0, 2)).join("\n       at ")}`));
+      }
+    }
+  });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, ".gitignore"), "*\n");
+  writeFileSync(saved, `${JSON.stringify(report, null, 2)}\n`);
+  const serious = report.findings.filter(f => f.severity !== "medium");
+  let lost = [];
+  if (before) {
+    const id = f => `${f.dependency} ${WORDS[f.fault]}: ${TITLE[f.kind]}`, now = new Set(report.findings.map(id));
+    lost = before.map.probes.filter(p => p.healthy && !report.map.probes.some(q => q.path === p.path && q.healthy));
+    const ran = f => report.scenarios.some(s => s.dependency === f.dependency && s.fault === f.fault);
+    if (before.findings.length) console.log("\nSince the last run:");
+    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${id(f)}`);
+    // A broken endpoint must not look like a fix.
+    for (const p of lost) console.log(`  ${red("no longer works")} ${p.path}`);
+  }
+  if (report.findings.length) {
+    writeFileSync(join(out, "fix.md"), report.findings.map(brief).join("\n---\n\n"));
+    console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
+  } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); }
+  process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
+} catch (error) { console.error(red(error.message)); process.exitCode = 2; }

@@ -1,0 +1,21 @@
+{
+ "cwd": "./NodeBB",
+ "port": 50300,
+ "start": "exec node app.js --port {port}",
+ "probes": [
+  "/ping",
+  "/assets/client.css",
+  "/api/config",
+  "/api/categories",
+  "/api/recent"
+ ],
+ "parallel": 3,
+ "faults": [
+  "hang",
+  "down",
+  "slow"
+ ],
+ "env": {
+  "NODE_ENV": "production"
+ }
+}

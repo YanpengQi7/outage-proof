@@ -1,0 +1,142 @@
+"use strict";
+// Preloaded into the app under test. Every outbound TCP connection is routed
+// through a proxy inside the same process, so dependencies are discovered and
+// broken without changing the app's configuration or TLS setup.
+const net = require("node:net");
+const fs = require("node:fs");
+const path = require("node:path");
+const http = require("node:http");
+const https = require("node:https");
+const http2 = require("node:http2").createSecureServer().constructor;
+const { syncBuiltinESMExports } = require("node:module");
+const { AsyncLocalStorage } = require("node:async_hooks");
+
+const dir = process.env.OUTAGE_PROOF_DIR;
+if (dir && !net.Socket.prototype.connect.outageProof) install();
+
+function install() {
+  const controlFile = path.join(dir, "control.json"), eventFile = path.join(dir, "events.jsonl");
+  const appPort = Number(process.env.OUTAGE_PROOF_APP_PORT);
+  const slowMs = Number(process.env.OUTAGE_PROOF_SLOW_MS || 5000);
+  const original = net.Socket.prototype.connect;
+  const INTERNAL = Symbol("outage-proof");
+  const bridges = new Set(), targets = new Map(), waiting = new Map();
+  let control = {};
+
+  const readControl = () => { try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch { /* being rewritten */ } };
+  const modeOf = key => control[key] || "pass";
+  const record = event => { try { fs.appendFileSync(eventFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, ...event })}\n`); } catch { /* run ended */ } };
+  if (process.env.OUTAGE_PROOF_TRACE) require("./trace.cjs")(record);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
+
+  setInterval(() => {
+    const before = control;
+    readControl();
+    for (const b of bridges) {
+      const was = before[b.key] || "pass", now = modeOf(b.key);
+      // Leaving "hang" resets connections, so held requests never reach the real service.
+      if (was !== now && (now === "down" || was === "hang")) b.reset();
+    }
+  }, 50).unref();
+  readControl();
+
+  const proxy = net.createServer(client => {
+    client.unref(); client.on("error", () => {});
+    const attach = target => bridge(client, target), port = client.remotePort;
+    if (targets.has(port)) { const t = targets.get(port); targets.delete(port); attach(t); }
+    else {
+      waiting.set(port, attach);
+      setTimeout(() => { if (waiting.get(port) === attach) { waiting.delete(port); client.destroy(); } }, 5000).unref();
+    }
+  });
+  proxy.on("error", error => record({ type: "proxy_error", message: error.message }));
+  proxy.listen(0, "127.0.0.1"); proxy.unref();
+
+  async function bridge(client, { key, host, port }) {
+    const upstream = new net.Socket();
+    upstream[INTERNAL] = true;
+    const b = { key, reset() { bridges.delete(b); client.destroyed || client.resetAndDestroy(); upstream.destroy(); } };
+    bridges.add(b);
+    const close = () => b.reset();
+    upstream.on("error", close); client.on("error", close); client.on("close", () => { bridges.delete(b); upstream.destroy(); });
+    let delayNext = false;
+    const held = async () => { while (modeOf(key) === "hang" && bridges.has(b)) await sleep(50); return bridges.has(b); };
+    const pump = (from, to, toUpstream) => {
+      let queue = Promise.resolve();
+      from.on("data", chunk => {
+        from.pause();
+        queue = queue.then(async () => {
+          if (toUpstream) { record({ type: "use", key }); delayNext = true; }
+          if (!await held()) return;
+          if (!toUpstream && delayNext && modeOf(key) === "slow") await sleep(slowMs);
+          if (!toUpstream) delayNext = false;
+          if (!to.destroyed && !to.write(chunk)) await new Promise(r => { to.once("drain", r); to.once("close", r); });
+          from.resume();
+        });
+      });
+      from.on("end", () => { queue = queue.then(async () => { if (await held()) to.end(); }); });
+    };
+    pump(client, upstream, true);
+    if (!await held()) return;
+    original.call(upstream, { host, port });
+    upstream.unref();
+    pump(upstream, client, false);
+  }
+
+  // fetch and some HTTP clients open the socket after the caller's stack is gone.
+  const origin = new AsyncLocalStorage();
+  const remember = (object, name) => {
+    const inner = object[name];
+    if (typeof inner !== "function") return;
+    object[name] = function (...args) { return origin.run(origin.getStore() ?? stackSite(), () => Reflect.apply(inner, this, args)); };
+  };
+  remember(globalThis, "fetch");
+  for (const m of [http, https]) { remember(m, "request"); remember(m, "get"); }
+  syncBuiltinESMExports();
+
+  const callSite = () => { const here = stackSite(); return here && !here.includes("node_modules") ? here : origin.getStore() ?? here; };
+  function stackSite() {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 60;
+    const lines = (new Error().stack || "").split("\n").slice(1).map(l => l.trim()).filter(l => /[\\/][^()]*:\d+:\d+\)?$/.test(l) && !l.includes("node:") && !l.includes(__filename));
+    Error.stackTraceLimit = limit;
+    const own = lines.find(l => !l.includes("node_modules"));
+    return (own || lines[0] || "").replace(/^at (async )?/, "").replace("file://", "").replace(`${process.cwd()}/`, "") || undefined;
+  }
+
+  // Move the app's web server to the port chosen for this copy, even if its own is hard-coded.
+  const routes = process.env.OUTAGE_PROOF_ROUTES ? require("./routes.cjs")() : undefined;
+  let ownPort;
+  const listen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (...args) {
+    const [options, callback] = net._normalizeArgs(args), web = this instanceof http.Server || this instanceof https.Server || this instanceof http2;
+    if (!web || !options.port || ownPort) return listen.apply(this, args);
+    ownPort = Number(options.port);
+    this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: ownPort, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
+    return listen.call(this, { ...options, port: appPort }, callback ?? undefined);
+  };
+
+  function connect(...args) {
+    const [options, callback] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
+    const port = Number(options.port), host = options.host || "localhost";
+    const local = /^(localhost|127\.|::1$)/.test(host);
+    if (local && ownPort && port === ownPort && port !== appPort && !this[INTERNAL]) return original.call(this, { ...options, port: appPort }, callback);
+    if (this[INTERNAL] || options.path || !port || (local && port === appPort)) return original.apply(this, args);
+    const key = `${host}:${port}`;
+    readControl();
+    const mode = modeOf(key);
+    record({ type: "connect", key, mode, at: callSite() });
+    const go = (to) => original.call(this, { ...options, host: "127.0.0.1", port: to, lookup: undefined, family: undefined, localAddress: undefined, autoSelectFamily: false }, callback);
+    if (mode === "down") return go(1);
+    this.once("connect", () => {
+      const from = this.localPort, target = { key, host, port };
+      if (waiting.has(from)) { const attach = waiting.get(from); waiting.delete(from); attach(target); } else targets.set(from, target);
+    });
+    const address = proxy.address();
+    if (address) return go(address.port);
+    proxy.once("listening", () => { if (!this.destroyed) go(proxy.address().port); });
+    return this;
+  }
+  connect.outageProof = true;
+  net.Socket.prototype.connect = connect;
+}

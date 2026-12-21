@@ -1,0 +1,1 @@
+{ "name": "simple", "private": true, "type": "module", "scripts": { "start": "node main.mjs" } }
