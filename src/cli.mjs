@@ -55,7 +55,7 @@ try {
       for (const p of event.map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
       const total = event.scenarios, remote = [...new Set(event.map.probes.flatMap(p => p.dependencies))].filter(d => !isLocal(d));
       if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
-      console.log(total ? `${dim("test")}   ${total} outages\n` : `\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
+      console.log(total ? `${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n` : `\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
     } else {
       const { dependency, fault, findings } = event.result, when = `When ${dependency} ${WORDS[fault]}`;
       if (!findings.length) console.log(`${green("ok")}     ${when}, the app copes`);
