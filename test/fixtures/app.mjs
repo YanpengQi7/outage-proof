@@ -20,7 +20,7 @@ http.createServer(async (req, res) => {
   if (req.url === "/forgotten") { const p = forgotten(); if (fixed) p.catch(() => {}); return send(200, "ok"); }
   if (req.url === "/late") {
     // Answers at once; the background failure ends the process a little later.
-    fetch(upstream).catch(error => { if (!fixed) setTimeout(() => { throw error; }, 1200); });
+    fetch(upstream).catch(error => { if (!fixed) setTimeout(() => { throw error; }, 2000); });
     return send(200, "ok");
   }
   return fixed ? send(200, "static") : pool(async () => send(200, "static"));

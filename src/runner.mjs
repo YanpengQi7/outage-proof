@@ -134,7 +134,8 @@ export async function runScenario(config, map, dependency, fault) {
         recoveredMs = Date.now() - restored;
       } while (!recovery.every(healthy) && recoveredMs < config.recoverMs && !app.exited);
     }
-    // The process can also end shortly after the last request.
+    // The process can also end a while after it last answered.
+    for (const until = Date.now() + config.settleMs; !app.exited && Date.now() < until;) await sleep(100);
     crashed ??= app.exited;
     const log = app.log(), findings = [];
     const add = (kind, severity, paths, detail) => findings.push({ kind, severity, dependency, fault, paths, detail, sites: map.sites[dependency] ?? [] });
@@ -162,7 +163,7 @@ function summarize(results) {
 }
 
 export async function inspect(input, report = () => {}) {
-  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, recoverMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
+  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, recoverMs: 30_000, settleMs: 3000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
   config.port ??= await freePorts(config.parallel + 1);
   const map = await discover(config);
   const dependencies = [...new Set(map.probes.filter(p => p.healthy).flatMap(p => p.dependencies))];
