@@ -14,7 +14,7 @@ No code changes, no config, no dependencies.
 
 | Project | Outage | Result | Report |
 | --- | --- | --- | --- |
-| NodeBB 4.17.1 | PostgreSQL goes away | The process exits. Checking why it stayed down led to a second bug: the loader no longer restarts it. | [NodeBB#15277](https://github.com/NodeBB/NodeBB/issues/15277) |
+| NodeBB 4.17.1 | PostgreSQL goes away | The process exits. Checking why it stayed down led to a second bug: the loader no longer restarts it. | [NodeBB#15277](https://github.com/NodeBB/NodeBB/issues/15277), fixed in [#15278](https://github.com/NodeBB/NodeBB/pull/15278) (merged, planned for 4.17.2) |
 | Directus 12.7.0 | Redis goes away | The process exits about 11 seconds later | [directus#28634](https://github.com/directus/directus/issues/28634) |
 
 Both crashes were reproduced without this tool before being reported. They came from testing five database-backed apps. The other three kept running, but left requests waiting for more than 15 seconds when a service stopped answering.
