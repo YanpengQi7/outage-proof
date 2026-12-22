@@ -2,7 +2,7 @@
 
 **Your database restarts for three seconds. Does your app come back?**
 
-`outage-proof` starts a copy of your Node.js app, breaks each service it connects to, and shows what goes down with it. After you or your coding agent fix the problem, it repeats the same outage to prove the fix.
+`outage-proof` starts a copy of your Node.js app, breaks each service it connects to, and shows what goes down with it. It has found real crashes in NodeBB and Directus. After you or your coding agent fix the problem, it repeats the same outage to prove the fix.
 
 No code changes, no config, no dependencies.
 
@@ -24,27 +24,27 @@ Both crashes were reproduced without this tool before being reported. They came 
 > [!WARNING]
 > **Never run this against production.** The copies use the real services in your app's settings. They run your normal startup code and receive up to 30 requests at once per endpoint. Use a test database.
 
-See it work on the built-in demo, which stays on your machine:
+Run it in your app's folder:
+
+```sh
+npx outage-proof
+```
+
+If your app needs a specific start command or a login:
+
+```sh
+npx outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
+```
+
+You need Node.js 22 or newer on macOS or Linux.
+
+To see it work first, run the built-in demo, which stays on your machine:
 
 ```sh
 git clone https://github.com/YanpengQi7/outage-proof
 cd outage-proof
 npm run demo
 ```
-
-Then run it in your own app's folder:
-
-```sh
-npx github:YanpengQi7/outage-proof
-```
-
-If your app needs a specific start command or a login:
-
-```sh
-npx github:YanpengQi7/outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
-```
-
-You need Node.js 22 or newer on macOS or Linux.
 
 ## Let your coding agent fix it
 
@@ -65,7 +65,13 @@ Tell your agent to fix the problems in that file, then run `outage-proof` again.
 
 ## What it checks
 
-It breaks one service at a time, in two ways: **down** (connections are refused and open ones dropped) and **hang** (connections open but nothing answers). Add `--faults down,hang,slow` to also test slow answers.
+It breaks one service at a time, in three ways:
+
+- **down**: connections are refused and open ones dropped.
+- **hang**: connections open, but nothing answers.
+- **stop**: the service goes silent, then the app is told to shut down with `SIGTERM`.
+
+Add `--faults down,hang,stop,slow` to also test slow answers.
 
 | Finding | Meaning |
 | --- | --- |
@@ -73,10 +79,13 @@ It breaks one service at a time, in two ways: **down** (connections are refused 
 | Collateral damage | Endpoints that don't use the service fail or slow down too |
 | No recovery | The app is still failing 30 seconds after the service is back |
 | Long wait | Requests are still waiting after 15 seconds |
+| Stuck shutdown | The app is still running 30 seconds after `SIGTERM`. Kubernetes kills it at that point by default |
 
 Everything except a long wait must happen again in a second fresh copy before it is reported.
 
-In CI, exit code `1` means a serious problem or a lost endpoint, `0` means none, and `2` means nothing could be tested. Long waits alone do not fail the run.
+In CI, exit code `1` means a serious problem or a lost endpoint, `0` means none, and `2` means nothing could be tested. Long waits and stuck shutdowns alone do not fail the run.
+
+The shutdown check comes from a bug I first found by hand in n8n ([n8n#48549](https://github.com/n8n-io/n8n/issues/48549)): when PostgreSQL goes silent, n8n doesn't stop in time. The check reports n8n 2.50.18, and passes a build with [my proposed fix](https://github.com/n8n-io/n8n/pull/48550), which stops in about 15 seconds.
 
 ## How it works
 
@@ -86,6 +95,7 @@ A script preloaded with `NODE_OPTIONS` sends the app's outgoing TCP connections 
 
 - Node.js apps that serve HTTP only.
 - Endpoints are found from routes, links and source code. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
+- An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
 - Services reached through a Unix socket are not seen.
 - It breaks connections, not data: wrong answers and error responses from a service are not simulated.
 

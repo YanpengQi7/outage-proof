@@ -40,7 +40,8 @@ function install() {
   }, 50).unref();
   readControl();
 
-  const proxy = net.createServer(client => {
+  // Half-open, so a hung service does not answer the app's goodbye either.
+  const proxy = net.createServer({ allowHalfOpen: true }, client => {
     client.unref(); client.on("error", () => {});
     const attach = target => bridge(client, target), port = client.remotePort;
     if (targets.has(port)) { const t = targets.get(port); targets.delete(port); attach(t); }

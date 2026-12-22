@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { candidates, choose, freePorts, links, scanSource } from "./detect.mjs";
 
 const HOOK = fileURLToPath(new URL("./hook.cjs", import.meta.url));
-export const FAULTS = ["down", "hang"];
+export const FAULTS = ["down", "hang", "stop"];
 const running = new Set();
 process.on("exit", () => { for (const pid of running) try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -32,6 +32,7 @@ export function request({ port, headers }, path, timeoutMs, keepBody = false) {
 }
 export const isLocal = key => /^(localhost|127\.|::1|\[::1)/.test(key);
 const healthy = r => r.status !== undefined && r.status < 500;
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function startApp(config) {
   const dir = mkdtempSync(join(tmpdir(), "outage-proof-"));
@@ -47,8 +48,16 @@ async function startApp(config) {
   running.add(child.pid);
   const app = { exited: null, control, events: () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
   child.on("exit", (code, signal) => { app.exited = { code, signal }; });
+  const signal = s => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
+  /** Ask the app to stop. Returns how long that took, or undefined if it is still running after limitMs. */
+  app.shutdown = async limitMs => {
+    // The start command can be a shell or npm, which may end before the server does.
+    const pid = app.events().findLast(e => e.type === "listen")?.pid ?? child.pid, started = performance.now();
+    signal("SIGTERM");
+    while (alive(pid)) { if (performance.now() - started > limitMs) return; await sleep(50); }
+    return Math.round(performance.now() - started);
+  };
   app.stop = async () => {
-    const signal = s => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
     signal("SIGTERM");
     for (let i = 0; i < 20 && !app.exited; i++) await sleep(50);
     signal("SIGKILL");
@@ -66,15 +75,27 @@ async function startApp(config) {
   return app;
 }
 
+/** An app can listen before it is ready, e.g. while it still connects to its database. */
+async function ready(config, app, paths, limitMs) {
+  for (const until = Date.now() + limitMs;;) {
+    const results = await Promise.all(paths.map(p => request(config, p, 5000)));
+    if (results.every(healthy)) return results;
+    if (app.exited || Date.now() > until) return;
+    await sleep(500);
+  }
+}
+
 /** Learn which dependencies each probe uses, one request at a time. */
-export async function discover(config) {
-  const app = await startApp({ ...config, routes: !config.probes });
+export async function discover(config, delayMs = 0) {
+  const app = await startApp({ ...config, routes: !config.probes }), started = Date.now();
+  let readyAfter, background;
+  const sites = {};
   try {
+    await sleep(delayMs);
     const idleFrom = Date.now();
     await sleep(1000);
-    const background = new Set(app.events().filter(e => e.key && e.t >= idleFrom).map(e => e.key));
+    background = new Set(app.events().filter(e => e.key && e.t >= idleFrom).map(e => e.key));
     let probes = [];
-    const sites = {};
     const home = config.probes ? undefined : await request(config, "/", 5000, true);
     const paths = config.probes ?? candidates(app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []), links(home.text ?? ""), scanSource(config.cwd));
     for (const path of paths) {
@@ -86,6 +107,13 @@ export async function discover(config) {
       probes.push({ ...first, healthy: healthy(first), dependencies: [...new Set(used.map(e => e.key))] });
     }
     if (!config.probes) probes = choose(probes);
+    // Early requests leave open connections behind, so an app that needed time is mapped again in a fresh copy.
+    else if (!delayMs && !probes.every(healthy) && await ready(config, app, config.probes, config.readyMs)) readyAfter = Date.now() - started;
+    if (!readyAfter) return await finish(probes);
+  } finally { await app.stop(); }
+  return discover(config, readyAfter);
+
+  async function finish(probes) {
     // The app also uses these on its own, so traffic cannot be tied to a request.
     // Instead, hang each one and see which probes fail when sent alone to a fresh copy.
     const pairs = [...background].flatMap(key => probes.filter(p => p.healthy).map(probe => ({ key, probe })));
@@ -93,18 +121,39 @@ export async function discover(config) {
       for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
         const copy = await startApp({ ...config, port: config.port + 1 + index });
         try {
+          await sleep(delayMs);
           copy.control({ [pair.key]: "hang" }); await sleep(150);
           if (!healthy(await request({ ...config, port: config.port + 1 + index }, pair.probe.path, 6000))) pair.probe.dependencies.push(pair.key);
         } finally { await copy.stop(); }
       }
     };
     await Promise.all(Array.from({ length: config.parallel }, worker));
-    return { probes, background: [...background], sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    // Only an app that stops by itself while all is well can be tested for getting stuck.
+    const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
+    return { probes, stopMs, background: [...background], sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+  }
+}
+
+/** Let a dependency go silent in a fresh copy of the app, then ask the app to shut down. */
+async function runShutdown(config, map, dependency) {
+  const fault = "stop", findings = [], paths = map.probes.filter(p => p.healthy && p.dependencies.includes(dependency)).map(p => p.path);
+  const app = await startApp(config);
+  try {
+    // Use the dependency first, so the app holds connections to it.
+    const warmup = await ready(config, app, paths, config.bootMs);
+    if (!warmup) throw new Error(`The app did not become ready for the shutdown test of ${dependency}.\n${app.log()}`);
+    await sleep(config.settleMs);
+    app.control({ [dependency]: "hang" });
+    await sleep(150);
+    const stopMs = await app.shutdown(config.stopMs);
+    if (stopMs === undefined) findings.push({ kind: "stuck_shutdown", severity: "medium", dependency, fault, paths, detail: `The app was still running ${config.stopMs}ms after SIGTERM. With the dependency answering, it stopped in ${map.stopMs}ms.`, sites: map.sites[dependency] ?? [] });
+    return { dependency, fault, findings, stopMs, dependent: summarize(warmup) };
   } finally { await app.stop(); }
 }
 
 /** Break one dependency in a fresh copy of the app, then restore it. */
 export async function runScenario(config, map, dependency, fault) {
+  if (fault === "stop") return runShutdown(config, map, dependency);
   const usable = map.probes.filter(p => p.healthy);
   const dependent = usable.filter(p => p.dependencies.includes(dependency)), independent = usable.filter(p => !p.dependencies.includes(dependency));
   const app = await startApp(config);
@@ -163,13 +212,13 @@ function summarize(results) {
 }
 
 export async function inspect(input, report = () => {}) {
-  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, recoverMs: 30_000, settleMs: 3000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
+  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, recoverMs: 30_000, settleMs: 3000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
   config.port ??= await freePorts(config.parallel + 1);
   const map = await discover(config);
   const dependencies = [...new Set(map.probes.filter(p => p.healthy).flatMap(p => p.dependencies))];
-  const scenarios = [];
-  report({ type: "map", map, scenarios: dependencies.length * config.faults.length });
-  const jobs = dependencies.flatMap(dependency => config.faults.map(fault => ({ dependency, fault })));
+  const scenarios = [], faults = config.faults.filter(f => f !== "stop" || map.stopMs !== undefined);
+  report({ type: "map", map, scenarios: dependencies.length * faults.length, neverStops: faults.length < config.faults.length });
+  const jobs = dependencies.flatMap(dependency => faults.map(fault => ({ dependency, fault })));
   // Each worker runs its own copy of the app on its own port.
   const worker = async (_, index) => { for (let job = jobs.shift(); job; job = jobs.shift()) await runJob({ ...config, port: config.port + index }, job); };
   const runJob = async (config, { dependency, fault }) => {

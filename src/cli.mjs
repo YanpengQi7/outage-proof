@@ -15,7 +15,7 @@ The copies use the real services in your app's settings. Never point it at produ
 
   --path <path>      Test this path. Repeat for more. Default: found automatically
   --header <k: v>    Send this header, e.g. for authentication. Repeat for more
-  --faults <list>    down,hang,slow. Default: down,hang
+  --faults <list>    down,hang,stop,slow. Default: down,hang,stop
   --config <file>    Read options from a JSON file
   --fresh            Ignore the previous report
   --help`;
@@ -32,8 +32,8 @@ if (cli.help) { console.log(HELP); process.exit(0); }
 
 const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
 const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
-const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow" };
-const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s" };
+const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow", stop: "stops answering during shutdown" };
+const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s", stuck_shutdown: "the app doesn't stop" };
 
 try {
   const file = cli.config ? JSON.parse(readFileSync(cli.config, "utf8")) : {};
@@ -55,12 +55,13 @@ try {
       for (const p of event.map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
       const total = event.scenarios, remote = [...new Set(event.map.probes.flatMap(p => p.dependencies))].filter(d => !isLocal(d));
       if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
+      if (event.neverStops && total) console.log(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
       console.log(total ? `${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n` : `\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
     } else {
       const { dependency, fault, findings } = event.result, when = `When ${dependency} ${WORDS[fault]}`;
       if (!findings.length) console.log(`${green("ok")}     ${when}, the app copes`);
       for (const f of findings) {
-        console.log(`${f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when}, ${TITLE[f.kind]}`);
+        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when}, ${TITLE[f.kind]}`);
         if (f.crash?.origin.length) console.log(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${(f.crash.origin.some(l => !l.includes("node_modules")) ? f.crash.origin.filter(l => !l.includes("node_modules")).slice(0, 1) : f.crash.origin.slice(0, 2)).join("\n       at ")}`));
       }
     }
