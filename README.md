@@ -27,13 +27,13 @@ Both crashes were reproduced without this tool before being reported. They came 
 Run it in your app's folder:
 
 ```sh
-npx outage-proof
+npx github:YanpengQi7/outage-proof
 ```
 
 If your app needs a specific start command or a login:
 
 ```sh
-npx outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
+npx github:YanpengQi7/outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
 ```
 
 You need Node.js 22 or newer on macOS or Linux.
