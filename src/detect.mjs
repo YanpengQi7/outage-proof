@@ -59,9 +59,10 @@ export function choose(probes, limit = 8) {
   return chosen;
 }
 
+/** Stays below 32768: above that, Linux hands ports to outgoing connections, which could take one before the app does. */
 export async function freePorts(count) {
   const free = port => new Promise(r => { const s = net.createServer().once("error", () => r(false)).listen(port, () => s.close(() => r(true))); });
-  for (let base = 41_000 + Math.floor(Math.random() * 5000); base < 60_000; base += count) {
+  for (let base = 20_000 + Math.floor(Math.random() * 5000); base + count <= 32_768; base += count) {
     if ((await Promise.all(Array.from({ length: count }, (_, i) => free(base + i)))).every(Boolean)) return base;
   }
   throw new Error("No free ports found.");

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { describe, it as test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { freePorts } from "../src/detect.mjs";
 import { inspect } from "../src/runner.mjs";
 
 const cwd = fileURLToPath(new URL("./fixtures", import.meta.url));
@@ -16,57 +17,60 @@ async function check(port, fixed, probes, { STOP = "", READY_MS = "0", ...option
 const kinds = (report, fault) => report.findings.filter(f => f.fault === fault).map(f => f.kind).sort();
 
 describe("outage-proof", { concurrency: 5 }, () => {
+test("picks ports that outgoing connections do not use", async () => {
+  for (let i = 0; i < 20; i++) { const base = await freePorts(5); assert.ok(base >= 1024 && base + 5 <= 32_768, String(base)); }
+});
 test("maps dependencies and catches a hang that takes down unrelated endpoints", async () => {
-  const { key, report } = await check(45110, false, ["/price", "/static"]);
+  const { key, report } = await check(26110, false, ["/price", "/static"]);
   assert.deepEqual(report.map.probes.map(p => p.dependencies), [[key], []]);
   assert.match(report.map.sites[key][0], /app\.mjs/);
   assert.deepEqual(kinds(report, "hang"), ["collateral", "long_wait"]);
   assert.deepEqual(kinds(report, "down"), []);
 });
 test("catches a crash when the dependency refuses connections", async () => {
-  const { report } = await check(45120, false, ["/boom", "/static"]);
+  const { report } = await check(26120, false, ["/boom", "/static"]);
   assert.deepEqual(kinds(report, "down"), ["crash"]);
   const { crash } = report.findings.find(f => f.kind === "crash");
   assert.equal(crash.kind, "unhandled_error_event");
   assert.match(crash.origin[0], /app\.mjs/);
 });
 test("names the code that left a promise unhandled", async () => {
-  const { report } = await check(45150, false, ["/forgotten"]);
+  const { report } = await check(26150, false, ["/forgotten"]);
   const { crash } = report.findings.find(f => f.kind === "crash" && f.fault === "down");
   assert.equal(crash.kind, "unhandled_rejection");
   assert.match(crash.origin[0], /^forgotten .*app\.mjs/);
 });
 test("catches a crash that happens after the requests have finished", async () => {
-  const { report } = await check(45140, false, ["/late"]);
+  const { report } = await check(26140, false, ["/late"]);
   assert.deepEqual(kinds(report, "down"), ["crash"]);
 });
 test("catches an app that waits for a silent dependency when it shuts down", async () => {
-  const { report } = await check(45160, false, ["/price"], { STOP: "save", faults: ["stop"] });
+  const { report } = await check(26160, false, ["/price"], { STOP: "save", faults: ["stop"] });
   assert.ok(report.map.stopMs < 3000);
   assert.deepEqual(kinds(report, "stop"), ["stuck_shutdown"]);
 });
 test("a silent dependency does not answer when the app closes its connection", async () => {
-  const { report } = await check(45190, false, ["/held"], { STOP: "close", faults: ["stop"] });
+  const { report } = await check(26190, false, ["/held"], { STOP: "close", faults: ["stop"] });
   assert.ok(report.map.stopMs < 3000);
   assert.deepEqual(kinds(report, "stop"), ["stuck_shutdown"]);
 });
 test("waits for an app that listens before it is ready", async () => {
-  const { report } = await check(45200, false, ["/price"], { STOP: "save", READY_MS: "3000", faults: ["stop"] });
+  const { report } = await check(26200, false, ["/price"], { STOP: "save", READY_MS: "3000", faults: ["stop"] });
   assert.deepEqual(report.map.probes.map(p => p.healthy), [true]);
   assert.deepEqual(kinds(report, "stop"), ["stuck_shutdown"]);
 });
 test("accepts a shutdown that gives up on a silent dependency", async () => {
-  const { report } = await check(45170, true, ["/price"], { STOP: "save", faults: ["stop"] });
+  const { report } = await check(26170, true, ["/price"], { STOP: "save", faults: ["stop"] });
   assert.equal(report.scenarios.length, 1);
   assert.deepEqual(report.findings, []);
 });
 test("does not test the shutdown of an app that ignores SIGTERM anyway", async () => {
-  const { report } = await check(45180, false, ["/price"], { STOP: "never", faults: ["stop"] });
+  const { report } = await check(26180, false, ["/price"], { STOP: "never", faults: ["stop"] });
   assert.equal(report.map.stopMs, undefined);
   assert.deepEqual(report.scenarios, []);
 });
 test("reports nothing for the repaired app", async () => {
-  const { report } = await check(45130, true, ["/price", "/boom", "/late", "/forgotten", "/static"]);
+  const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/static"]);
   assert.deepEqual(report.map.probes.map(p => p.healthy), [true, true, true, true, true]);
   assert.deepEqual(report.findings, []);
 });

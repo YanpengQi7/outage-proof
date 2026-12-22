@@ -1,6 +1,6 @@
 {
   "name": "outage-proof",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Break your Node.js app's dependencies on purpose, see what else goes down, and prove the fix.",
   "keywords": ["chaos-engineering", "fault-injection", "graceful-shutdown", "resilience", "reliability", "sre", "testing", "nodejs", "coding-agents"],
   "license": "MIT",
