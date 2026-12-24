@@ -65,7 +65,7 @@ else try {
       if (untested.length) console.log(yellow(`note   not tested: ${untested.join(", ")}. Only endpoints that are not in the list above use it.`));
       if (event.neverStops && total) console.log(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
       if (total) console.log(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
-      else if (map.probes.some(p => p.healthy)) console.log(`\n${yellow("The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
+      else if (map.probes.some(p => p.healthy)) console.log(`\n${yellow(untested.length ? "None of these endpoints use an external service, so nothing was broken." : "The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
       else console.log(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${map.tried.slice(0, 5).map(p => `${p.path} (${p.status ?? p.error})`).join(", ")}${map.tried.length > 5 ? ` and ${map.tried.length - 5} more` : ""}\nTry --path for one that works, and --header if it needs a login.`);
     } else {
       const { dependency, findings, untested } = event.result;
