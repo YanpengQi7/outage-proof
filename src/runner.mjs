@@ -170,12 +170,12 @@ export async function discover(config, delayMs = 0) {
 
 /** Let a dependency go silent in a fresh copy of the app, then ask the app to shut down. */
 async function runShutdown(config, map, dependency) {
-  const fault = "stop", findings = [], paths = map.probes.filter(p => p.healthy && p.dependencies.includes(dependency)).map(p => p.path);
-  const app = await startApp(config);
+  const fault = "stop", findings = [], usable = map.probes.filter(p => p.healthy), dependent = usable.filter(p => p.dependencies.includes(dependency));
+  const paths = dependent.map(p => p.path), app = await startApp(config);
   try {
     // Use the dependency first, so the app holds connections to it.
-    const warmup = await ready(config, app, paths, config.bootMs);
-    if (!warmup) throw new Error(`The app did not become ready for the shutdown test of ${dependency}.\n${app.log()}`);
+    const warmup = await warmUp(config, app, (dependent.length ? dependent : usable).map(p => p.path), dependency);
+    if (!warmup) return { dependency, fault, findings, untested: true };
     await sleep(config.settleMs);
     app.control({ [dependency]: "hang" });
     await sleep(150);
@@ -185,14 +185,24 @@ async function runShutdown(config, map, dependency) {
   } finally { await app.stop(); }
 }
 
-/** Break one dependency in a fresh copy of the app, then restore it. */
-export async function runScenario(config, map, dependency, fault) {
+/**
+ * Break one dependency in a fresh copy of the app, then restore it.
+ * With `first`, no request has used the dependency yet. Otherwise the app holds open connections to it, as in a real restart.
+ */
+export async function runScenario(config, map, dependency, fault, first = false) {
   if (fault === "stop") return runShutdown(config, map, dependency);
-  const usable = map.probes.filter(p => p.healthy);
-  const dependent = usable.filter(p => p.dependencies.includes(dependency)), independent = usable.filter(p => !p.dependencies.includes(dependency));
+  const usable = map.probes.filter(p => p.healthy), dependent = usable.filter(p => p.dependencies.includes(dependency));
+  // A probe that is known to work without this dependency only once the app is warm can still need it at first.
+  const independent = first && map.background.includes(dependency) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
   const app = await startApp(config);
   try {
+    if (first) {
+      // Requests that use the dependency would open connections, so give the app the time it needed before.
+      await sleep(map.readyMs);
+      await mustBeReady(config, app, independent.map(p => p.path), dependency);
+    } else if (!await warmUp(config, app, usable.map(p => p.path), dependency)) return { dependency, fault, findings: [], untested: true };
     app.control({ [dependency]: fault });
+    const until = Date.now() + config.outageMs;
     await sleep(150);
     let running = true;
     // Go easy on other services outside this machine: they may see real traffic.
@@ -204,9 +214,13 @@ export async function runScenario(config, map, dependency, fault) {
     do {
       await sleep(500);
       samples.push(...await Promise.all(independent.map(p => request(config, p.path, 5000))));
-    } while ((running || samples.length < independent.length * 3) && !app.exited);
+    } while ((running || Date.now() < until || samples.length < independent.length * 3) && !app.exited);
     const results = await broken;
+    // The app's own time limit can equal ours and end it a moment later.
+    if (fault === "hang" && !app.exited) await sleep(300);
     let crashed = app.exited;
+    // Ending a hang drops the app's connections, which it can take worse than the silence.
+    const dropped = fault === "hang" && !crashed;
     app.control({});
     let recovery = [], recoveredMs;
     if (!crashed) {
@@ -219,12 +233,14 @@ export async function runScenario(config, map, dependency, fault) {
     }
     // The process can also end a while after it last answered.
     for (const until = Date.now() + config.settleMs; !app.exited && Date.now() < until;) await sleep(100);
+    const during = !!crashed;
     crashed ??= app.exited;
     const log = app.log(), findings = [];
-    const add = (kind, severity, paths, detail) => findings.push({ kind, severity, dependency, fault, paths, detail, sites: map.sites[dependency] ?? [] });
-    if (crashed) add("crash", "critical", dependent.map(p => p.path), `The process exited (code ${crashed.code}, signal ${crashed.signal}).`);
-    if (crashed) findings[0].crash = explain(app.events());
-    else {
+    const add = (kind, severity, paths, detail) => findings.push({ kind, severity, dependency, fault, first, paths, detail, sites: map.sites[dependency] ?? [] });
+    if (crashed) {
+      add("crash", "critical", dependent.map(p => p.path), `The process exited (code ${crashed.code}, signal ${crashed.signal})${during ? "" : dropped ? ". It kept running while the dependency was silent and exited after its connections were dropped" : " after the dependency was back"}.`);
+      Object.assign(findings[0], { dropped, crash: explain(app.events()) });
+    } else {
       const collateral = independent.filter(p => samples.filter(s => s.path === p.path && (!healthy(s) || s.ms > Math.max(1000, p.ms * 10))).length >= 2);
       if (collateral.length) add("collateral", "high", collateral.map(p => p.path), "Endpoints that never use this dependency failed or slowed down too.");
       const stuck = recovery.filter(r => !healthy(r));
@@ -246,30 +262,48 @@ function summarize(results) {
 }
 
 export async function inspect(input, report = () => {}) {
-  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, recoverMs: 30_000, settleMs: 3000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
+  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, outageMs: 3000, recoverMs: 30_000, settleMs: 3000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
   config.port ??= await freePorts(config.parallel + 1);
   const map = await discover(config);
-  const dependencies = [...new Set(map.probes.filter(p => p.healthy).flatMap(p => p.dependencies))];
-  const scenarios = [], faults = config.faults.filter(f => f !== "stop" || map.stopMs !== undefined);
-  report({ type: "map", map, scenarios: dependencies.length * faults.length, neverStops: faults.length < config.faults.length });
+  const usable = map.probes.filter(p => p.healthy), used = new Set(usable.flatMap(p => p.dependencies));
+  // The app can also use a service on its own, e.g. a subscriber opened at startup.
+  const dependencies = usable.length ? [...new Set([...used, ...map.startup])] : [];
+  const scenarios = [], untested = [], faults = config.faults.filter(f => f !== "stop" || map.stopMs !== undefined);
+  report({ type: "map", map, scenarios: dependencies.length * faults.length, neverStops: faults.length < config.faults.length, unused: dependencies.filter(d => !used.has(d)), untested: usable.length ? map.seen.filter(d => !dependencies.includes(d)) : [] });
   const jobs = dependencies.flatMap(dependency => faults.map(fault => ({ dependency, fault })));
+  // Some connections are made once and not by every copy, e.g. a check for updates.
+  const gone = new Set();
   // Each worker runs its own copy of the app on its own port.
   const worker = async (_, index) => { for (let job = jobs.shift(); job; job = jobs.shift()) await runJob({ ...config, port: config.port + index }, job); };
   const runJob = async (config, { dependency, fault }) => {
-    const result = await runScenario(config, map, dependency, fault);
+    const result = gone.has(dependency) ? { dependency, fault, findings: [], untested: true } : await runState(config, dependency, fault, false);
+    if (result.untested && !used.has(dependency)) gone.add(dependency);
+    // A first connection can fail in other ways than one that is already open. After a crash that can wait for the next run.
+    if (fault !== "stop" && used.has(dependency) && !result.findings.some(f => f.kind === "crash")) {
+      const { findings, ...beforeFirstUse } = await runState(config, dependency, fault, true);
+      for (const f of findings) {
+        const same = result.findings.find(g => g.kind === f.kind);
+        if (same) same.paths = [...new Set([...same.paths, ...f.paths])]; else result.findings.push(f);
+      }
+      Object.assign(result, { beforeFirstUse, untested: result.untested && !findings.length });
+    }
+    (result.untested ? untested : scenarios).push(result);
+    report({ type: "scenario", result });
+  };
+  const runState = async (config, dependency, fault, first) => {
+    const result = await runScenario(config, map, dependency, fault, first);
     // Keep only findings that happen again in a second fresh process.
     if (config.confirm && result.findings.some(f => f.kind !== "long_wait")) {
-      const again = await runScenario(config, map, dependency, fault);
+      const again = await runScenario(config, map, dependency, fault, first);
       result.unconfirmed = result.findings.filter(f => f.kind !== "long_wait" && !again.findings.some(g => g.kind === f.kind));
       result.findings = result.findings.filter(f => f.kind === "long_wait" || again.findings.some(g => g.kind === f.kind));
     }
     // Tracing slows the app, so it runs only to explain a crash already seen.
     const crash = result.findings.find(f => f.kind === "crash");
-    if (crash) crash.crash = (await runScenario({ ...config, trace: true }, map, dependency, fault)).findings.find(f => f.kind === "crash")?.crash;
-    scenarios.push(result);
-    report({ type: "scenario", result });
+    if (crash) crash.crash = (await runScenario({ ...config, trace: true }, map, dependency, fault, first)).findings.find(f => f.kind === "crash")?.crash;
+    return result;
   };
   await Promise.all(Array.from({ length: config.parallel }, worker));
   scenarios.sort((a, b) => a.dependency.localeCompare(b.dependency) || a.fault.localeCompare(b.fault));
-  return { version: 1, map, scenarios, findings: scenarios.flatMap(s => s.findings) };
+  return { version: 1, map, scenarios, untested: untested.map(({ dependency, fault }) => ({ dependency, fault })), findings: scenarios.flatMap(s => s.findings) };
 }

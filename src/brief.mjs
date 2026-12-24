@@ -4,9 +4,9 @@ const list = lines => lines.map(l => `- \`${l}\``).join("\n");
 
 /** Instructions for whoever fixes the finding, person or coding agent. */
 export function brief(finding) {
-  const { kind, dependency, fault, paths, detail, crash, sites } = finding;
+  const { kind, dependency, fault, first, dropped, paths, detail, crash, sites } = finding;
   const stop = fault === "stop";
-  const parts = [`# ${kind}: ${dependency} ${stop ? "goes silent during shutdown" : `is ${fault}`}`, `When \`${dependency}\` ${FAULT[fault]}, this happens: ${detail}`, `Requests sent ${stop ? "before" : "during"} the outage:\n${list(paths)}`];
+  const parts = [`# ${kind}: ${dependency} ${stop ? "goes silent during shutdown" : `is ${fault}`}`, `When \`${dependency}\` ${FAULT[fault]}${dropped ? ", and then drops them" : ""}${first ? ", and no request has used it before" : ""}, this happens: ${detail}`, paths.length ? `Requests sent ${stop ? "before" : "during"} the outage:\n${list(paths)}` : "No tested endpoint uses it. The app connects to it on its own."];
   if (crash) {
     parts.push(`## What ended the process\n${CRASH[crash.kind]}\nError: \`${crash.message}\`${crash.emitter ? `\nObject type: \`${crash.emitter}\`` : ""}`);
     if (crash.origin.length) parts.push(`${crash.kind === "unhandled_rejection" ? "The unhandled promise was created here" : "That object was created here"} (innermost call first):\n${list(crash.origin)}`);

@@ -23,7 +23,7 @@ const args = process.argv.slice(2), split = args.indexOf("--"), flags = split < 
 const cli = { path: [], header: [] };
 for (let i = 0; i < flags.length; i++) {
   const name = flags[i].replace(/^--/, "");
-  if (name === "help" || name === "fresh") cli[name] = true;
+  if (["help", "fresh"].includes(name)) cli[name] = true;
   else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
   else if (["faults", "config"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
   else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
@@ -33,6 +33,7 @@ if (cli.help) { console.log(HELP); process.exit(0); }
 const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
 const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
 const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow", stop: "stops answering during shutdown" };
+const when = f => `When ${f.dependency} ${WORDS[f.fault]}${f.dropped ? " and then drops its connections" : ""}${f.first ? " before its first use" : ""}`;
 const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s", stuck_shutdown: "the app doesn't stop" };
 
 try {
@@ -51,21 +52,26 @@ try {
     ...(cli.faults && { faults: cli.faults.split(",") }),
   };
   console.log(`${dim("start")}  ${config.start}`);
+  const skipped = new Set();
   const report = await inspect(config, event => {
     if (event.type === "map") {
-      console.log(`${dim("found")}  ${event.map.probes.length} endpoints to test`);
-      for (const p of event.map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
-      const total = event.scenarios, remote = [...new Set(event.map.probes.flatMap(p => p.dependencies))].filter(d => !isLocal(d));
+      const { map, scenarios: total, unused, untested } = event, external = [...new Set([...map.probes.flatMap(p => p.dependencies), ...unused])], remote = external.filter(d => !isLocal(d));
+      console.log(`${dim("found")}  ${map.probes.length} endpoints to test`);
+      for (const p of map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
+      if (unused.length) console.log(`         ${dim(`no endpoint uses ${unused.join(", ")}, but the app connects to it`)}`);
       if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
+      if (untested.length) console.log(yellow(`note   not tested: ${untested.join(", ")}. Only endpoints that are not in the list above use it.`));
       if (event.neverStops && total) console.log(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
       if (total) console.log(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
-      else if (event.map.probes.some(p => p.healthy)) console.log(`\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
-      else console.log(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${event.map.tried.slice(0, 5).map(p => `${p.path} (${p.status ?? p.error})`).join(", ")}${event.map.tried.length > 5 ? ` and ${event.map.tried.length - 5} more` : ""}\nTry --path for one that works, and --header if it needs a login.`);
+      else if (map.probes.some(p => p.healthy)) console.log(`\n${yellow("The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
+      else console.log(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${map.tried.slice(0, 5).map(p => `${p.path} (${p.status ?? p.error})`).join(", ")}${map.tried.length > 5 ? ` and ${map.tried.length - 5} more` : ""}\nTry --path for one that works, and --header if it needs a login.`);
     } else {
-      const { dependency, fault, findings } = event.result, when = `When ${dependency} ${WORDS[fault]}`;
-      if (!findings.length) console.log(`${green("ok")}     ${when}, the app copes`);
+      const { dependency, findings, untested } = event.result;
+      if (untested && !skipped.has(dependency)) console.log(`${yellow("skip")}   ${dependency}: not tested, because the new copy of the app did not connect to it`);
+      if (untested) skipped.add(dependency);
+      else if (!findings.length) console.log(`${green("ok")}     ${when(event.result)}, the app copes`);
       for (const f of findings) {
-        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when}, ${TITLE[f.kind]}`);
+        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when(f)}, ${TITLE[f.kind]}`);
         if (f.crash?.origin.length) console.log(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${(f.crash.origin.some(l => !l.includes("node_modules")) ? f.crash.origin.filter(l => !l.includes("node_modules")).slice(0, 1) : f.crash.origin.slice(0, 2)).join("\n       at ")}`));
       }
     }
@@ -76,11 +82,11 @@ try {
   const serious = report.findings.filter(f => f.severity !== "medium");
   let lost = [];
   if (before) {
-    const id = f => `${f.dependency} ${WORDS[f.fault]}: ${TITLE[f.kind]}`, now = new Set(report.findings.map(id));
+    const id = f => [f.dependency, f.fault, f.kind].join(), now = new Set(report.findings.map(id));
     lost = before.map.probes.filter(p => p.healthy && !report.map.probes.some(q => q.path === p.path && q.healthy));
     const ran = f => report.scenarios.some(s => s.dependency === f.dependency && s.fault === f.fault);
     if (before.findings.length) console.log("\nSince the last run:");
-    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${id(f)}`);
+    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${when(f).slice(5)}: ${TITLE[f.kind]}`);
     // A broken endpoint must not look like a fix.
     for (const p of lost) console.log(`  ${red("no longer works")} ${p.path}`);
   }

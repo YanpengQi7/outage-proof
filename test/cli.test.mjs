@@ -43,4 +43,16 @@ test("says that no endpoint answered, and looks for endpoints again next time", 
   assert.match(later.text, /found {2}3 endpoints/);
   assert.equal(later.code, 0, later.text);
 }));
+test("says that the app crashed only after the hung connections were dropped", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "options.json"), JSON.stringify({ budgetMs: 2000 }));
+  const args = ["--faults", "hang", "--config", "options.json"], saved = join(cwd, ".outage-proof/report.json");
+  const first = await run(args);
+  assert.match(first.text, /stops answering and then drops its connections, the whole app crashes/);
+  assert.match(readFileSync(join(cwd, ".outage-proof/fix.md"), "utf8"), /kept running while the dependency was silent/);
+  // Version 0.2.1 did not record this, but its finding must not look fixed.
+  const report = JSON.parse(readFileSync(saved, "utf8"));
+  for (const f of report.findings) { delete f.dropped; delete f.first; }
+  writeFileSync(saved, JSON.stringify(report));
+  assert.match((await run(args)).text, /still broken .*the whole app crashes/);
+}));
 });
