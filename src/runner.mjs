@@ -85,16 +85,45 @@ async function ready(config, app, paths, limitMs) {
   }
 }
 
+async function mustBeReady(config, app, paths, dependency) {
+  const results = await ready(config, app, paths, config.bootMs);
+  if (!results) throw new Error(`The app did not become ready for the test of ${dependency}.\n${app.log()}`);
+  return results;
+}
+
+/** Use the app once, so it holds connections. Returns nothing if it never connects to the dependency. */
+async function warmUp(config, app, paths, dependency) {
+  const results = await mustBeReady(config, app, paths, dependency);
+  for (const until = Date.now() + 5000; !app.events().some(e => e.key === dependency); await sleep(100)) if (Date.now() > until) return;
+  return results;
+}
+
+/** Ask failing paths again for a while. Returns when the last of them began to work, or undefined if none did. */
+async function improved(config, app, failing, limitMs) {
+  let last, left = failing;
+  for (const until = Date.now() + limitMs; left.length && !app.exited && Date.now() < until;) {
+    await sleep(500);
+    const results = await Promise.all(left.map(p => request(config, p.path, 5000)));
+    const still = left.filter((p, i) => !healthy(results[i]) || (healthy(p) && results[i].status >= 400));
+    if (still.length < left.length) last = Date.now();
+    left = still;
+  }
+  return last;
+}
+
 /** Learn which dependencies each probe uses, one request at a time. */
 export async function discover(config, delayMs = 0) {
   const app = await startApp({ ...config, routes: !config.probes }), started = Date.now();
-  let readyAfter, background;
+  const connections = () => app.events().filter(e => e.key), keys = events => [...new Set(events.map(e => e.key))];
+  let readyAfter, background, startup;
   const sites = {};
   try {
     await sleep(delayMs);
     const idleFrom = Date.now();
     await sleep(1000);
-    background = new Set(app.events().filter(e => e.key && e.t >= idleFrom).map(e => e.key));
+    background = new Set(keys(connections().filter(e => e.t >= idleFrom)));
+    startup = connections();
+    for (const e of startup) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
     let probes = [];
     const home = config.probes ? undefined : await request(config, "/", 5000, true);
     const paths = config.probes ?? candidates(app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []), links(home.text ?? ""), scanSource(config.cwd));
@@ -102,35 +131,40 @@ export async function discover(config, delayMs = 0) {
       const from = Date.now();
       const first = await request(config, path, config.probes ? config.budgetMs : 5000);
       await sleep(config.probes ? 200 : 100);
-      const used = app.events().filter(e => e.key && e.t >= from && !background.has(e.key));
+      const used = connections().filter(e => e.t >= from && !background.has(e.key));
       for (const e of used) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
       probes.push({ ...first, healthy: healthy(first), dependencies: [...new Set(used.map(e => e.key))] });
     }
+    const tried = probes;
     if (!config.probes) probes = choose(probes);
-    // Early requests leave open connections behind, so an app that needed time is mapped again in a fresh copy.
-    else if (!delayMs && !probes.every(healthy) && await ready(config, app, config.probes, config.readyMs)) readyAfter = Date.now() - started;
-    if (!readyAfter) return await finish(probes);
+    // The app may have needed more time. Some guessed paths never work, so wait less when others do.
+    const failing = probes.length ? tried.filter(p => !healthy(p)) : tried;
+    const last = !delayMs && await improved(config, app, failing, config.probes || !probes.length ? config.readyMs : 5000);
+    // Early requests leave open connections behind, so such an app is mapped again in a fresh copy.
+    if (last) readyAfter = last - started;
+    else return await finish(probes, tried);
   } finally { await app.stop(); }
   return discover(config, readyAfter);
 
-  async function finish(probes) {
+  async function finish(probes, tried) {
     // The app also uses these on its own, so traffic cannot be tied to a request.
-    // Instead, hang each one and see which probes fail when sent alone to a fresh copy.
+    // Instead, hang each one in a fresh copy and see which probes stop working.
     const pairs = [...background].flatMap(key => probes.filter(p => p.healthy).map(probe => ({ key, probe })));
     const worker = async (_, index) => {
       for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
-        const copy = await startApp({ ...config, port: config.port + 1 + index });
+        const own = { ...config, port: config.port + 1 + index }, copy = await startApp(own);
         try {
-          await sleep(delayMs);
+          // A copy that is still starting fails for any reason, so the probe must work first.
+          await warmUp(own, copy, [pair.probe.path], pair.key);
           copy.control({ [pair.key]: "hang" }); await sleep(150);
-          if (!healthy(await request({ ...config, port: config.port + 1 + index }, pair.probe.path, 6000))) pair.probe.dependencies.push(pair.key);
+          if (!healthy(await request(own, pair.probe.path, 6000))) pair.probe.dependencies.push(pair.key);
         } finally { await copy.stop(); }
       }
     };
     await Promise.all(Array.from({ length: config.parallel }, worker));
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, stopMs, background: [...background], sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 

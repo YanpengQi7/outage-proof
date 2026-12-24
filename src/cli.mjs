@@ -39,7 +39,9 @@ try {
   const file = cli.config ? JSON.parse(readFileSync(cli.config, "utf8")) : {};
   const cwd = resolve(cli.config ? dirname(cli.config) : ".", file.cwd ?? ".");
   const out = join(cwd, ".outage-proof"), saved = join(out, "report.json");
-  const before = !cli.fresh && existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : undefined;
+  let before = !cli.fresh && existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : undefined;
+  // A run that found nothing to test must not decide what later runs test.
+  if (!before?.map.probes.some(p => p.healthy)) before = undefined;
   const headers = Object.fromEntries(cli.header.map(h => [h.slice(0, h.indexOf(":")).trim().toLowerCase(), h.slice(h.indexOf(":") + 1).trim()]));
   const config = {
     parallel: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 3))), ...file, cwd,
@@ -56,7 +58,9 @@ try {
       const total = event.scenarios, remote = [...new Set(event.map.probes.flatMap(p => p.dependencies))].filter(d => !isLocal(d));
       if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
       if (event.neverStops && total) console.log(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
-      console.log(total ? `${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n` : `\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
+      if (total) console.log(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
+      else if (event.map.probes.some(p => p.healthy)) console.log(`\n${yellow("None of these endpoints use an external service, so there is nothing to break.")}\nTry --path for one that does, and --header if it needs a login.`);
+      else console.log(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${event.map.tried.slice(0, 5).map(p => `${p.path} (${p.status ?? p.error})`).join(", ")}${event.map.tried.length > 5 ? ` and ${event.map.tried.length - 5} more` : ""}\nTry --path for one that works, and --header if it needs a login.`);
     } else {
       const { dependency, fault, findings } = event.result, when = `When ${dependency} ${WORDS[fault]}`;
       if (!findings.length) console.log(`${green("ok")}     ${when}, the app copes`);

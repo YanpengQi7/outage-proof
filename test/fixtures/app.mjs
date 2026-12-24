@@ -1,15 +1,30 @@
 // FIXED=1 is the repaired version of the same app.
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import net from "node:net";
 const upstream = process.env.UPSTREAM, fixed = process.env.FIXED === "1";
 async function forgotten() { await fetch(upstream); }
 let held;
 const readyAt = Date.now() + Number(process.env.READY_MS ?? 0);
+// Opens a connection a while after listening and answers 503 until then.
+let connected = !process.env.LATE_MS;
+if (process.env.LATE_MS) setTimeout(() => {
+  net.connect(new URL(upstream).port, "127.0.0.1").on("error", () => {}).once("data", () => { connected = true; }).write("GET / HTTP/1.1\r\nHost: upstream\r\n\r\n");
+}, Number(process.env.LATE_MS));
+// Like a Redis subscriber that no endpoint uses. Without an "error" listener, losing it ends the process.
+if (process.env.SUBSCRIBE) {
+  const subscriber = net.connect(new URL(upstream).port, "127.0.0.1");
+  if (fixed) subscriber.on("error", () => {});
+}
+// Like a lazy pg.Pool: opened by the first request, and it reports the loss of an idle connection as an "error" event.
+const pooled = new EventEmitter();
+if (fixed) pooled.on("error", () => {});
+let idle, first;
 let active = 0; const waiting = [];
 const pool = async fn => { if (active >= 10) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } };
 const server = http.createServer(async (req, res) => {
   const send = (status, body) => { res.statusCode = status; res.end(body); };
-  if (Date.now() < readyAt) return send(503, "starting");
+  if (Date.now() < readyAt || !connected) return send(503, "starting");
   if (req.url === "/price") {
     const load = () => fetch(upstream, fixed ? { signal: AbortSignal.timeout(1000) } : {}).then(r => r.text());
     // Broken version shares one pool with every other endpoint and has no timeout.
@@ -27,6 +42,19 @@ const server = http.createServer(async (req, res) => {
     held.once("data", () => send(200, "ok"));
     return held.write("GET / HTTP/1.1\r\nHost: upstream\r\n\r\n");
   }
+  if (req.url === "/pooled") {
+    if (fixed) setTimeout(() => send(503, "unavailable"), 1000).unref();
+    const socket = idle ?? net.connect(new URL(upstream).port, "127.0.0.1", () => { idle = socket; })
+      .on("error", error => { if (idle === socket) pooled.emit("error", error); else send(503, "unavailable"); })
+      .on("close", () => { if (idle === socket) idle = undefined; });
+    socket.once("data", () => send(200, "ok"));
+    return socket.write("GET / HTTP/1.1\r\nHost: upstream\r\n\r\n");
+  }
+  if (req.url === "/once") {
+    // The broken version keeps the result of its first attempt, even if that was a failure.
+    try { await (fixed ? fetch(upstream, { signal: AbortSignal.timeout(1000) }) : first ??= fetch(upstream)); return send(200, "ok"); } catch { return send(503, "unavailable"); }
+  }
+  if (req.url === "/impatient") { fetch(upstream, { signal: AbortSignal.timeout(500) }); return send(200, "ok"); }
   if (req.url === "/forgotten") { const p = forgotten(); if (fixed) p.catch(() => {}); return send(200, "ok"); }
   if (req.url === "/late") {
     // Answers at once; the background failure ends the process a little later.
