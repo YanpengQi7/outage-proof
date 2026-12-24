@@ -1,6 +1,6 @@
 {
   "name": "outage-proof",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Break your Node.js app's dependencies on purpose, see what else goes down, and prove the fix.",
   "keywords": ["chaos-engineering", "fault-injection", "graceful-shutdown", "resilience", "reliability", "sre", "testing", "nodejs", "coding-agents"],
   "license": "MIT",
@@ -10,7 +10,7 @@
   "bugs": "https://github.com/YanpengQi7/outage-proof/issues",
   "type": "module",
   "bin": { "outage-proof": "src/cli.mjs" },
-  "files": ["src"],
+  "files": ["src", "examples/demo"],
   "engines": { "node": ">=22" },
   "os": ["darwin", "linux"],
   "scripts": {

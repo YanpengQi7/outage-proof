@@ -18,12 +18,13 @@ The copies use the real services in your app's settings. Never point it at produ
   --faults <list>    down,hang,stop,slow. Default: down,hang,stop
   --config <file>    Read options from a JSON file
   --fresh            Ignore the previous report
+  --demo             Show it on a small shop that comes with it. Takes about a minute
   --help`;
 const args = process.argv.slice(2), split = args.indexOf("--"), flags = split < 0 ? args : args.slice(0, split);
 const cli = { path: [], header: [] };
 for (let i = 0; i < flags.length; i++) {
   const name = flags[i].replace(/^--/, "");
-  if (["help", "fresh"].includes(name)) cli[name] = true;
+  if (["help", "fresh", "demo"].includes(name)) cli[name] = true;
   else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
   else if (["faults", "config"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
   else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
@@ -36,7 +37,8 @@ const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow", s
 const when = f => `When ${f.dependency} ${WORDS[f.fault]}${f.dropped ? " and then drops its connections" : ""}${f.first ? " before its first use" : ""}`;
 const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s", stuck_shutdown: "the app doesn't stop" };
 
-try {
+if (cli.demo) await import("../examples/demo/run.mjs");
+else try {
   const file = cli.config ? JSON.parse(readFileSync(cli.config, "utf8")) : {};
   const cwd = resolve(cli.config ? dirname(cli.config) : ".", file.cwd ?? ".");
   const out = join(cwd, ".outage-proof"), saved = join(out, "report.json");
