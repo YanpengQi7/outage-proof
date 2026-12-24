@@ -69,7 +69,7 @@ It breaks one service at a time, in three ways:
 - **hang**: connections open, but nothing answers. At the end, the open ones are dropped.
 - **stop**: the service goes silent, then the app is told to shut down with `SIGTERM`.
 
-`down` and `hang` run in two fresh copies of the app. In the first, the app has just used the service and holds open connections to it. In the second, no request has used it yet. If the first copy crashes, the second waits for your next run.
+Each outage except `stop` runs in two fresh copies of the app. In the first, the app has just used the service and holds open connections to it. In the second, no request has used it yet. If the first copy crashes, the second waits for your next run.
 
 A service that no endpoint uses, such as a queue the app listens to, is tested too if the app connects to it when it starts.
 

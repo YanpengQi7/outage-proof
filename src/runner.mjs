@@ -85,6 +85,7 @@ async function ready(config, app, paths, limitMs) {
   }
 }
 
+/** Like ready, but an app that never gets there ends the run. */
 async function mustBeReady(config, app, paths, dependency) {
   const results = await ready(config, app, paths, config.bootMs);
   if (!results) throw new Error(`The app did not become ready for the test of ${dependency}.\n${app.log()}`);
@@ -192,7 +193,7 @@ async function runShutdown(config, map, dependency) {
 export async function runScenario(config, map, dependency, fault, first = false) {
   if (fault === "stop") return runShutdown(config, map, dependency);
   const usable = map.probes.filter(p => p.healthy), dependent = usable.filter(p => p.dependencies.includes(dependency));
-  // A probe that is known to work without this dependency only once the app is warm can still need it at first.
+  // For a background dependency, the map says which probes work without it once the app is warm. Their first request can still need it.
   const independent = first && map.background.includes(dependency) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
   const app = await startApp(config);
   try {
