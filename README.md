@@ -89,6 +89,8 @@ In CI, exit code `1` means a serious problem or a lost endpoint, `0` means none,
 
 The shutdown check comes from a bug I first found by hand in n8n ([n8n#48549](https://github.com/n8n-io/n8n/issues/48549)): when PostgreSQL goes silent, n8n doesn't stop in time. The check reports n8n 2.50.18, and passes a build with [my proposed fix](https://github.com/n8n-io/n8n/pull/48550), which stops in about 15 seconds.
 
+One way to fix a stuck shutdown is [bowout](https://github.com/YanpengQi7/bowout), a small package I made for it. It gives every shutdown step a share of a total time limit and says which step got stuck. A test service that this check reported came back as fixed once it used bowout.
+
 ## How it works
 
 A script preloaded with `NODE_OPTIONS` sends the app's outgoing TCP connections through a small proxy inside the same process. That shows which endpoint uses which service, and lets each one be broken on its own. TLS keeps working because the traffic is never decrypted. Your services are not touched: only this copy's connections to them are.
