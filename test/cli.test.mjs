@@ -14,7 +14,7 @@ async function withApp(use) {
   cpSync(here("./fixtures/simple"), cwd, { recursive: true });
   const upstream = http.createServer((_, res) => res.end("42")).listen(0, "127.0.0.1");
   await new Promise(r => upstream.once("listening", r));
-  const run = (args, env) => new Promise(r => execFile(process.execPath, [here("../src/cli.mjs"), ...args], { cwd, env: { ...process.env, UPSTREAM: `http://127.0.0.1:${upstream.address().port}/`, ...env } }, (error, stdout, stderr) => r({ code: error?.code ?? 0, text: stdout + stderr })));
+  const run = (args, env) => new Promise(r => execFile(process.execPath, [here("../src/cli.mjs"), ...args], { cwd, env: { ...process.env, NO_COLOR: "1", UPSTREAM: `http://127.0.0.1:${upstream.address().port}/`, ...env } }, (error, stdout, stderr) => r({ code: error?.code ?? 0, text: stdout + stderr })));
   try { await use(run, cwd); } finally { upstream.closeAllConnections(); upstream.close(); rmSync(cwd, { recursive: true, force: true }); }
 }
 
