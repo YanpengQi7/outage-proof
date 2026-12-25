@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 (not released yet)
+## 0.2.2 (2026-12-24)
 
 0.2.1 missed the problems below. If it found none in your app, run it again.
 
