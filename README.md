@@ -59,7 +59,7 @@ That object was created here (innermost call first):
 - `postgresModule.init (src/database/postgres.js:52:15)`
 ```
 
-Tell your agent to fix the problems in that file, then run `outage-proof` again. It tests the same endpoints and marks each problem as fixed, still broken or not tested. An endpoint that stopped working is reported too, so breaking it does not count as a fix.
+Tell your agent to fix the problems in that file, then run `outage-proof` again. It tests the same endpoints, looks for new ones (since 0.3.0), and marks each problem as fixed, still broken or not tested. An endpoint that stopped working is reported too, so breaking it does not count as a fix.
 
 ## What it checks
 
@@ -112,7 +112,7 @@ Toxiproxy is the better choice when:
 Things marked "since 0.3.0" are on `main` first. See the [npm page](https://www.npmjs.com/package/outage-proof) for the newest published version.
 
 - Node.js apps that serve HTTP only.
-- Endpoints are found from routes, links and source code. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
+- Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps, and at most eight endpoints are chosen, so check the list it prints. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
 - Services reached through a Unix socket are not seen.
 - An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught.

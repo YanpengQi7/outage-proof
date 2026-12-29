@@ -51,7 +51,9 @@ else try {
     parallel: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 3))), ...file, cwd,
     start: split >= 0 ? args.slice(split + 1).join(" ") : file.start ?? startCommand(cwd),
     headers: { ...file.headers, ...headers },
-    probes: cli.path.length ? cli.path : file.probes ?? before?.map.probes.map(p => p.path),
+    probes: cli.path.length ? cli.path : file.probes ?? (before?.map.chosen ? before.map.probes.map(p => p.path) : undefined),
+    // Test the same endpoints again, and look for new ones.
+    ...(before && !before.map.chosen && { also: before.map.probes.map(p => p.path), seen: before.map.tried?.filter(p => p.status < 400).map(p => p.path) }),
     ...(cli.faults && { faults: cli.faults.split(",") }),
   };
   console.log(`${dim("start")}  ${config.start}`);
@@ -59,7 +61,8 @@ else try {
   const report = await inspect(config, event => {
     if (event.type === "map") {
       const { map, scenarios: total, unused, untested } = event, external = [...new Set([...map.probes.flatMap(p => p.dependencies), ...unused])], remote = external.filter(d => !isLocal(d));
-      console.log(`${dim("found")}  ${map.probes.length} endpoints to test`);
+      const fresh = config.also ? map.probes.filter(p => !config.also.includes(p.path)).length : 0;
+      console.log(`${dim("found")}  ${map.probes.length} endpoints to test${fresh ? `, ${fresh} of them new since the last run` : ""}`);
       for (const p of map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
       if (unused.length) console.log(`         ${dim(`no endpoint uses ${unused.join(", ")}, but the app connects to it`)}`);
       if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));

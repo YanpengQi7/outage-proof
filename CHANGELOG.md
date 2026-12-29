@@ -8,6 +8,9 @@
 - Report requests that still wait after 15 seconds when a service refuses connections, not only when it is silent.
 - Report an endpoint that turns into an error or a redirect, such as a page that asks for a login, and stays that way after the service is back. Until now any answer below 500 counted as working.
 - When the app calls `process.exit` itself, name the line in `fix.md`.
+- Find endpoints behind a prefix in Fastify, Koa and Hono apps. Until now, none or only a few of these were found.
+- Look for new endpoints on every run. Until now, a second run tested only the endpoints of the first, unless you used `--fresh`.
+- Skip guessed paths that get the same page as any unknown path.
 
 ## 0.2.2 (2026-12-24)
 

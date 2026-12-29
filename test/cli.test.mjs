@@ -43,6 +43,27 @@ test("says that no endpoint answered, and looks for endpoints again next time", 
   assert.match(later.text, /found {2}3 endpoints/);
   assert.equal(later.code, 0, later.text);
 }));
+test("finds prefixed endpoints, skips a page that answers every path, and tests an endpoint added since the last run", () => withApp(async (run, cwd) => {
+  const app = more => writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+const r = { prefix: "/api", routes: {}, get(path, f) { this.routes[this.prefix + path] = f; } };
+r.get("/stock", async () => (await fetch(process.env.UPSTREAM, { signal: AbortSignal.timeout(1000) })).text());
+r.get("/about", async () => "about us");
+${more}
+http.createServer(async (req, res) => { try { res.end(await (r.routes[req.url] ?? (() => "<html>any page</html>"))()); } catch { res.statusCode = 503; res.end(); } }).listen(process.env.PORT);
+`);
+  app("");
+  const first = await run(["--faults", "down"]);
+  assert.equal(first.code, 0, first.text);
+  assert.match(first.text, /found {2}3 endpoints to test\n/);
+  assert.match(first.text, /\/api\/stock 200 {2}uses 127/);
+  app('r.get("/added", async () => { fetch(process.env.UPSTREAM); return "ok"; });');
+  const second = await run(["--faults", "down"]);
+  assert.match(second.text, /found {2}4 endpoints to test, 1 of them new/);
+  assert.equal(second.code, 1, second.text);
+  // Paths given by hand stay the only ones.
+  await run(["--fresh", "--faults", "down", "--path", "/api/about"]);
+  assert.match((await run(["--faults", "down"])).text, /found {2}1 endpoints to test\n/);
+}));
 test("says that the app crashed only after the hung connections were dropped", () => withApp(async (run, cwd) => {
   writeFileSync(join(cwd, "options.json"), JSON.stringify({ budgetMs: 2000 }));
   const args = ["--faults", "hang", "--config", "options.json"], saved = join(cwd, ".outage-proof/report.json");
