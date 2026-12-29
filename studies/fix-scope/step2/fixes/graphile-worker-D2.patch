@@ -1,0 +1,1742 @@
+diff --git a/.changeset/exit-when-postgres-frozen.md b/.changeset/exit-when-postgres-frozen.md
+new file mode 100644
+index 0000000..2fe7eb5
+--- /dev/null
++++ b/.changeset/exit-when-postgres-frozen.md
+@@ -0,0 +1,8 @@
++---
++"graphile-worker": patch
++---
++
++Fix bug where the worker would not exit after `SIGTERM` (or `runner.stop()`) if
++PostgreSQL had stopped answering without closing its connections, e.g. because
++the host froze or the network was silently dropping packets. Once shutdown has
++begun, the worker's own queries now have a limited time in which to complete.
+diff --git a/__tests__/countdown.test.ts b/__tests__/countdown.test.ts
+new file mode 100644
+index 0000000..ce7c942
+--- /dev/null
++++ b/__tests__/countdown.test.ts
+@@ -0,0 +1,131 @@
++import { jest } from "@jest/globals";
++import type { PoolClient } from "pg";
++
++import { Countdown, DatabaseUnresponsiveError } from "../src/countdown.ts";
++import { makeWithPgClientFromPool } from "../src/helpers.ts";
++import { limitWithPgClient } from "../src/lib.ts";
++import { sleep } from "./helpers.ts";
++
++const never = () => new Promise<never>(() => {});
++
++/** A pool that tracks how its clients were released */
++function makeMockPool(connect: () => Promise<void> = async () => {}) {
++  const releases: Array<Error | undefined> = [];
++  const pool = {
++    idleCount: 0,
++    async connect() {
++      await connect();
++      return { release: (err?: Error) => void releases.push(err) };
++    },
++  };
++  return {
++    releases,
++    withPgClient: makeWithPgClientFromPool(pool as any),
++  };
++}
++
++test("does not limit operations until started", async () => {
++  const countdown = new Countdown(20);
++  await expect(
++    countdown.limit(() => sleep(100).then(() => "done")),
++  ).resolves.toEqual("done");
++});
++
++test("limits operations that were already in progress when started", async () => {
++  const countdown = new Countdown(50);
++  const promise = countdown.limit(never);
++  await sleep(100);
++  const start = Date.now();
++  countdown.start();
++  await expect(promise).rejects.toThrow(DatabaseUnresponsiveError);
++  // Timed from when the countdown started, not when the operation started
++  expect(Date.now() - start).toBeGreaterThanOrEqual(45);
++});
++
++test("operations that begin after the countdown started get the full time", async () => {
++  const countdown = new Countdown(200);
++  countdown.start();
++  await sleep(250);
++  await expect(
++    countdown.limit(() => sleep(50).then(() => "done")),
++  ).resolves.toEqual("done");
++  await expect(countdown.limit(never)).rejects.toThrow(
++    DatabaseUnresponsiveError,
++  );
++});
++
++test("a client with an unanswered query is not returned to the pool", async () => {
++  const { withPgClient, releases } = makeMockPool();
++  const countdown = new Countdown(20);
++  const limited = limitWithPgClient(withPgClient, countdown);
++  await limited(async () => {});
++  await expect(
++    limited(async () => {
++      throw new Error("regular error");
++    }),
++  ).rejects.toThrow("regular error");
++  expect(releases).toEqual([undefined, undefined]);
++
++  countdown.start();
++  await expect(limited(never)).rejects.toThrow(DatabaseUnresponsiveError);
++  await sleep(0);
++  expect(releases).toHaveLength(3);
++  expect(releases[2]).toBeInstanceOf(DatabaseUnresponsiveError);
++});
++
++test("does not issue the query if the client arrives too late", async () => {
++  const { withPgClient, releases } = makeMockPool(() => sleep(100));
++  const countdown = new Countdown(20);
++  countdown.start();
++  const callback = jest.fn(async (_client: PoolClient) => {});
++  await expect(
++    limitWithPgClient(withPgClient, countdown)(callback),
++  ).rejects.toThrow(DatabaseUnresponsiveError);
++  await sleep(150);
++  expect(callback).not.toHaveBeenCalled();
++  expect(releases).toHaveLength(1);
++});
++
++test("withRetries tries one more connection if there's no answer", async () => {
++  const { withPgClient } = makeMockPool();
++  const countdown = new Countdown(20);
++  countdown.start();
++  const { withRetries } = limitWithPgClient(
++    withPgClient,
++    countdown,
++    new Countdown(),
++  );
++
++  let calls = 0;
++  await expect(
++    withRetries(async () => (++calls === 1 ? never() : "ok")),
++  ).resolves.toEqual("ok");
++  expect(calls).toEqual(2);
++
++  calls = 0;
++  await expect(
++    withRetries(() => {
++      calls++;
++      return never();
++    }),
++  ).rejects.toThrow(DatabaseUnresponsiveError);
++  expect(calls).toEqual(2);
++});
++
++test("withRetries stops retrying errors when it runs out of time", async () => {
++  const { withPgClient } = makeMockPool();
++  const countdown = new Countdown(20);
++  const { withRetries } = limitWithPgClient(withPgClient, countdown);
++  let calls = 0;
++  const promise = withRetries(async () => {
++    calls++;
++    // Would be retried after 1.5 to 4.5 seconds, up to 100 times
++    throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
++  });
++  await sleep(50);
++  const start = Date.now();
++  countdown.start();
++  await expect(promise).rejects.toThrow(DatabaseUnresponsiveError);
++  expect(Date.now() - start).toBeLessThan(1000);
++  expect(calls).toEqual(1);
++});
+diff --git a/__tests__/shutdown.unresponsive.test.ts b/__tests__/shutdown.unresponsive.test.ts
+new file mode 100644
+index 0000000..7186028
+--- /dev/null
++++ b/__tests__/shutdown.unresponsive.test.ts
+@@ -0,0 +1,400 @@
++import { EventEmitter } from "events";
++import { Socket } from "net";
++import pg from "pg";
++
++import deferred from "../src/deferred.ts";
++import { Logger, run, runTaskListOnce } from "../src/index.ts";
++import type { RunnerOptions } from "../src/interfaces.ts";
++import {
++  databaseDetails,
++  ESCAPED_GRAPHILE_WORKER_SCHEMA,
++  EventMonitor,
++  expectJobCount,
++  getJobs,
++  reset,
++  sleep,
++  sleepUntil,
++  withPgPool,
++} from "./helpers.ts";
++
++/** What we allow each of our queries, see SHUTDOWN_DATABASE_TIMEOUT */
++const TIMEOUT = 5000;
++
++/**
++ * From the perspective of the client, makes PostgreSQL stop answering whilst
++ * leaving the connection open.
++ */
++function freezeSocket(socket: Socket) {
++  socket.pause();
++  socket.cork();
++}
++function thawSocket(socket: Socket) {
++  socket.uncork();
++  socket.resume();
++}
++
++/** A pool for which PostgreSQL can stop answering; including new connections. */
++function makeFreezablePool() {
++  let frozen = false;
++  const sockets = new Set<Socket>();
++  const pgPool = new pg.Pool({
++    connectionString: databaseDetails!.TEST_CONNECTION_STRING,
++    stream: (() => {
++      const socket = new Socket();
++      sockets.add(socket);
++      socket.once("close", () => sockets.delete(socket));
++      if (frozen) {
++        freezeSocket(socket);
++      }
++      return socket;
++    }) as any,
++  });
++  pgPool.on("error", () => {});
++  pgPool.on("connect", (client) => client.on("error", () => {}));
++  return {
++    pgPool,
++    freeze() {
++      frozen = true;
++      sockets.forEach(freezeSocket);
++    },
++    /** As if a firewall forgot about our connections; new ones will work */
++    freezeExistingConnections() {
++      sockets.forEach(freezeSocket);
++    },
++    thaw() {
++      frozen = false;
++      sockets.forEach(thawSocket);
++    },
++    destroy() {
++      sockets.forEach((socket) => socket.destroy());
++    },
++  };
++}
++
++const logger = new Logger(() => () => {});
++
++type Scenario = {
++  options?: Partial<RunnerOptions>;
++  worker?: Partial<GraphileConfig.WorkerOptions>;
++  /** Wait for this once frozen, before shutting down */
++  waitFor?: "worker:getJob:start" | "resetLocked:started";
++};
++
++/** Freezes PostgreSQL, and then returns how long it took to stop. */
++async function timeStop({ options, worker, waitFor }: Scenario) {
++  const { pgPool, freeze, destroy } = makeFreezablePool();
++  const events = new EventEmitter();
++  const monitor = new EventMonitor(events);
++  const listening = monitor.awaitNext("pool:listen:success");
++  const gotJobs = monitor.awaitNext("worker:getJob:empty");
++  try {
++    const runner = await run({
++      pgPool,
++      events,
++      logger,
++      noHandleSignals: true,
++      pollInterval: 60_000,
++      taskList: { job1() {} },
++      ...options,
++      preset: { worker },
++    });
++    await listening;
++    if (!worker?.localQueue) {
++      await gotJobs;
++    }
++    await sleep(200);
++    const waited = waitFor ? monitor.awaitNext(waitFor) : null;
++    freeze();
++    await waited;
++
++    const start = Date.now();
++    await runner.stop();
++    await runner.promise;
++    return Date.now() - start;
++  } finally {
++    destroy();
++  }
++}
++
++test("an idle worker stops if PostgreSQL stops answering", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    const scenarios: Record<string, Scenario> = {
++      waiting: {},
++      fetching: {
++        options: { pollInterval: 500, concurrency: 3 },
++        waitFor: "worker:getJob:start",
++      },
++      localQueue: {
++        options: { pollInterval: 100 },
++        worker: { localQueue: { size: 5 } },
++      },
++      resetLocked: {
++        options: { minResetLockedInterval: 400, maxResetLockedInterval: 500 },
++        waitFor: "resetLocked:started",
++      },
++    };
++    const entries = await Promise.all(
++      Object.entries(scenarios).map(async ([name, scenario]) => {
++        const duration = await Promise.race([
++          timeStop(scenario),
++          sleep(TIMEOUT * 3).then(() => Infinity),
++        ]);
++        return [name, duration < TIMEOUT * 2.5] as const;
++      }),
++    );
++    expect(Object.fromEntries(entries)).toEqual({
++      waiting: true,
++      fetching: true,
++      localQueue: true,
++      resetLocked: true,
++    });
++  }));
++
++test("cron stops if PostgreSQL stops answering", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    const { pgPool: freezablePool, freeze, destroy } = makeFreezablePool();
++    try {
++      const events = new EventEmitter();
++      // Freeze before cron's very first query
++      events.once("cron:starting", freeze);
++      const runner = await run({
++        pgPool: freezablePool,
++        events,
++        logger,
++        noHandleSignals: true,
++        taskList: { job1() {} },
++        crontab: "* * * * * job1",
++      });
++      const start = Date.now();
++      await runner.stop();
++      await runner.promise;
++      expect(Date.now() - start).toBeLessThan(TIMEOUT * 2.5);
++    } finally {
++      destroy();
++    }
++  }));
++
++/** Shuts down whilst a job is running, PostgreSQL freezes before it completes */
++async function stopWhilstRunningJob(
++  worker: Partial<GraphileConfig.WorkerOptions>,
++  fault: "none" | "frozen" | "briefly frozen" | "dead connections",
++  taskDuration = 0,
++) {
++  const { pgPool, freeze, freezeExistingConnections, thaw, destroy } =
++    makeFreezablePool();
++  const events = new EventEmitter();
++  const fatalErrors = new EventMonitor(events).count("pool:fatalError");
++  const started = deferred();
++  const finish = deferred();
++  try {
++    const runner = await run({
++      pgPool,
++      events,
++      logger,
++      noHandleSignals: true,
++      pollInterval: 60_000,
++      preset: { worker },
++      taskList: {
++        async job1() {
++          started.resolve();
++          await finish;
++          await sleep(taskDuration);
++        },
++      },
++    });
++    await started;
++    // Make sure that there's more than one idle connection
++    await Promise.all([1, 2, 3].map(() => pgPool.query("select 1")));
++    if (fault === "dead connections") {
++      freezeExistingConnections();
++    } else if (fault !== "none") {
++      freeze();
++    }
++    finish.resolve();
++    if (fault === "briefly frozen") {
++      setTimeout(thaw, 2000);
++    }
++    const start = Date.now();
++    await runner.stop();
++    await runner.promise;
++    return { duration: Date.now() - start, fatalErrors: fatalErrors.count };
++  } finally {
++    destroy();
++  }
++}
++
++const modes = [
++  ["unbatched", {}],
++  ["batched", { completeJobBatchDelay: 0, failJobBatchDelay: 0 }],
++] as const;
++
++async function addJob(pgPool: pg.Pool) {
++  await pgPool.query(
++    `select ${ESCAPED_GRAPHILE_WORKER_SCHEMA}.add_job('job1', '{}')`,
++  );
++}
++
++test.each(modes)(
++  "stops if the outcome of a job can't be written, and reports it (%s)",
++  (_name, worker) =>
++    withPgPool(async (pgPool) => {
++      await reset(pgPool, {});
++      await addJob(pgPool);
++      const result = await stopWhilstRunningJob(worker, "frozen");
++      expect(result.duration).toBeLessThan(TIMEOUT * 3);
++      expect(result.fatalErrors).toEqual(1);
++      expect(await getJobs(pgPool)).toHaveLength(1);
++    }),
++);
++
++test.each(modes)(
++  "the outcome of a job is written if PostgreSQL starts answering again (%s)",
++  (_name, worker) =>
++    withPgPool(async (pgPool) => {
++      await reset(pgPool, {});
++      await addJob(pgPool);
++      const result = await stopWhilstRunningJob(worker, "briefly frozen");
++      expect(result.fatalErrors).toEqual(0);
++      await expectJobCount(pgPool, 0);
++    }),
++);
++
++test.each(modes)(
++  "the outcome of a job is written if only the existing connections are dead (%s)",
++  (_name, worker) =>
++    withPgPool(async (pgPool) => {
++      await reset(pgPool, {});
++      await addJob(pgPool);
++      const result = await stopWhilstRunningJob(worker, "dead connections");
++      expect(result.fatalErrors).toEqual(0);
++      await expectJobCount(pgPool, 0);
++    }),
++);
++
++test("still waits for jobs that take longer than the timeout", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    await addJob(pgPool);
++    const result = await stopWhilstRunningJob({}, "none", TIMEOUT + 1500);
++    expect(result.duration).toBeGreaterThan(TIMEOUT + 1000);
++    expect(result.fatalErrors).toEqual(0);
++    await expectJobCount(pgPool, 0);
++  }));
++
++test("forcefulShutdown completes if PostgreSQL stops answering", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    await addJob(pgPool);
++    const { pgPool: freezablePool, freeze, destroy } = makeFreezablePool();
++    const events = new EventEmitter();
++    const pools: any[] = [];
++    events.on("pool:create", ({ workerPool }) => pools.push(workerPool));
++    const started = deferred();
++    try {
++      const runner = await run({
++        pgPool: freezablePool,
++        events,
++        logger,
++        noHandleSignals: true,
++        taskList: {
++          async job1() {
++            started.resolve();
++            await new Promise(() => {});
++          },
++        },
++      });
++      await started;
++      freeze();
++      const start = Date.now();
++      await expect(pools[0].forcefulShutdown("test")).rejects.toThrow();
++      await runner.promise;
++      expect(Date.now() - start).toBeLessThan(TIMEOUT * 3);
++    } finally {
++      destroy();
++    }
++  }));
++
++test("our own pool doesn't leave connections open if PostgreSQL stops answering", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    await addJob(pgPool);
++    const sockets: Socket[] = [];
++    const used = deferred();
++    const runner = await run({
++      connectionString: databaseDetails!.TEST_CONNECTION_STRING,
++      logger,
++      noHandleSignals: true,
++      pollInterval: 60_000,
++      taskList: {
++        job1: (_payload, helpers) =>
++          helpers.withPgClient(async (client) => {
++            sockets.push((client as any).connection.stream);
++            used.resolve();
++          }),
++      },
++    });
++    await used;
++    await expectJobCount(pgPool, 0);
++    await sleep(100);
++    // This one's now idle; so nothing's waiting for an answer but PostgreSQL
++    // won't close it.
++    sockets.forEach(freezeSocket);
++    await runner.stop();
++    await sleepUntil(() => sockets.every((s) => s.destroyed), TIMEOUT + 2000);
++  }));
++
++test("runTaskListOnce can be shut down before it has started", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    const client = await pgPool.connect();
++    try {
++      const pool = runTaskListOnce(
++        { logger, noHandleSignals: true },
++        { job1() {} },
++        client,
++      );
++      await pool.gracefulShutdown();
++      await pool.promise;
++    } finally {
++      client.release();
++    }
++  }));
++
++test("jobs waiting in the local queue are returned without error on shutdown", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, {});
++    for (let i = 0; i < 3; i++) {
++      await addJob(pgPool);
++    }
++    const events = new EventEmitter();
++    const errors = new EventMonitor(events).count(
++      "pool:gracefulShutdown:error",
++    );
++    const started = deferred();
++    const finish = deferred();
++    const runner = await run({
++      pgPool,
++      events,
++      logger,
++      noHandleSignals: true,
++      preset: { worker: { localQueue: { size: 5 } } },
++      taskList: {
++        async job1() {
++          started.resolve();
++          await finish;
++        },
++      },
++    });
++    await started;
++    const promise = runner.stop();
++    finish.resolve();
++    await promise;
++    expect(errors.count).toEqual(0);
++    const jobs = await getJobs(pgPool);
++    expect(jobs.map((job) => [job.locked_by, job.attempts])).toEqual([
++      [null, 0],
++      [null, 0],
++    ]);
++  }));
+diff --git a/src/countdown.ts b/src/countdown.ts
+new file mode 100644
+index 0000000..5e6c493
+--- /dev/null
++++ b/src/countdown.ts
+@@ -0,0 +1,94 @@
++import { SECOND } from "./cronConstants.ts";
++import type { Deferred } from "./deferred.ts";
++import defer from "./deferred.ts";
++
++/**
++ * Once we're shutting down, how long PostgreSQL gets to answer before we give
++ * up on it.
++ *
++ * If PostgreSQL freezes, or the network silently drops our packets, then the
++ * connection stays open and `pg` will wait for an answer forever. During
++ * regular running that's okay (we have nothing better to do), but if we're
++ * shutting down it would prevent us from ever exiting.
++ */
++export const SHUTDOWN_DATABASE_TIMEOUT = 5 * SECOND;
++
++/** PostgreSQL didn't answer in time, and we can't wait for it any longer. */
++export class DatabaseUnresponsiveError extends Error {
++  constructor(ms: number) {
++    super(
++      `Gave up waiting for PostgreSQL, it did not respond within ${ms}ms during shutdown`,
++    );
++    this.name = "DatabaseUnresponsiveError";
++  }
++}
++
++export interface Expiry {
++  /** Rejects with a DatabaseUnresponsiveError when time runs out. */
++  readonly promise: Promise<never>;
++  readonly expired: boolean;
++}
++
++/**
++ * Puts a time limit on operations, but only once `start()` has been called;
++ * until then they may take as long as they like. An operation that's already in
++ * progress when the countdown starts gets `ms` from that point, an operation
++ * that begins later gets `ms` from when it begins.
++ */
++export class Countdown {
++  private started = false;
++  /**
++   * The operations to start timing when we start. (We don't use an AbortSignal
++   * or a shared promise for this because each operation must be able to clean
++   * up after itself; there may be millions of them before we shut down.)
++   */
++  private readonly waiting = new Set<() => void>();
++  private readonly ms: number;
++
++  constructor(ms = SHUTDOWN_DATABASE_TIMEOUT) {
++    this.ms = ms;
++  }
++
++  start() {
++    if (this.started) {
++      return;
++    }
++    this.started = true;
++    for (const startTimer of this.waiting) {
++      startTimer();
++    }
++    this.waiting.clear();
++  }
++
++  /**
++   * Resolves/rejects as `operation` does, unless time runs out first in which
++   * case rejects with a DatabaseUnresponsiveError. We can't interrupt
++   * `operation`, so it should use the `expiry` it's passed to clean up.
++   */
++  async limit<T>(operation: (expiry: Expiry) => Promise<T>): Promise<T> {
++    let timer: NodeJS.Timeout | undefined;
++    const promise: Deferred<never> = defer<never>();
++    // `operation` might not be looking at this when it rejects
++    promise.catch(noop);
++    const expiry = { promise, expired: false };
++    const startTimer = () => {
++      timer = setTimeout(() => {
++        expiry.expired = true;
++        promise.reject(new DatabaseUnresponsiveError(this.ms));
++      }, this.ms);
++    };
++    if (this.started) {
++      startTimer();
++    } else {
++      this.waiting.add(startTimer);
++    }
++    try {
++      return await Promise.race([operation(expiry), promise]);
++    } finally {
++      this.waiting.delete(startTimer);
++      clearTimeout(timer);
++    }
++  }
++}
++
++function noop() {}
+diff --git a/src/cron.ts b/src/cron.ts
+index 6b8f528..40f3b8c 100644
+--- a/src/cron.ts
++++ b/src/cron.ts
+@@ -1,9 +1,11 @@
+ import * as assert from "assert";
+ import type { Pool } from "pg";
+ 
++import { Countdown } from "./countdown.ts";
+ import { parseCrontab } from "./crontab.ts";
+ import defer from "./deferred.ts";
+ import { getCronItemsInternal } from "./getCronItems.ts";
++import { makeWithPgClientFromPool } from "./helpers.ts";
+ import type {
+   Cron,
+   CronJob,
+@@ -13,6 +15,7 @@ import type {
+   ParsedCronItem,
+   RunnerOptions,
+   TimestampDigest,
++  WithPgClient,
+   WorkerEvents,
+ } from "./interfaces.ts";
+ import { $$isParsed } from "./interfaces.ts";
+@@ -22,7 +25,12 @@ import type {
+   Releasers,
+   RetryOptions,
+ } from "./lib.ts";
+-import { calculateDelay, coerceError, safeEmit, sleep } from "./lib.ts";
++import {
++  calculateDelay,
++  coerceError,
++  limitWithPgClient,
++  safeEmit,
++} from "./lib.ts";
+ 
+ interface CronRequirements {
+   pgPool: Pool;
+@@ -120,7 +128,7 @@ function makeJobForItem(
+  * automatically.
+  */
+ async function scheduleCronJobs(
+-  pgPool: Pool,
++  withPgClient: WithPgClient,
+   escapedWorkerSchema: string,
+   jobsAndIdentifiers: JobAndCronIdentifier[],
+   ts: string,
+@@ -132,8 +140,9 @@ async function scheduleCronJobs(
+ 
+   // Note that `identifier` is guaranteed to be unique for every record
+   // in `specs`.
+-  await pgPool.query({
+-    text: `
++  await withPgClient((client) =>
++    client.query({
++      text: `
+       with specs as (
+         select
+           index,
+@@ -176,15 +185,16 @@ async function scheduleCronJobs(
+       inner join locks on (locks.identifier = specs.identifier)
+       order by specs.index asc
+     `,
+-    values: [
+-      JSON.stringify(jobsAndIdentifiers),
+-      ts,
+-      useNodeTime ? new Date().toISOString() : null,
+-    ],
+-    name: !preparedStatements
+-      ? undefined
+-      : `cron${useNodeTime ? "N" : ""}/${workerSchema}`,
+-  });
++      values: [
++        JSON.stringify(jobsAndIdentifiers),
++        ts,
++        useNodeTime ? new Date().toISOString() : null,
++      ],
++      name: !preparedStatements
++        ? undefined
++        : `cron${useNodeTime ? "N" : ""}/${workerSchema}`,
++    }),
++  );
+ }
+ 
+ /**
+@@ -193,7 +203,7 @@ async function scheduleCronJobs(
+  */
+ async function registerAndBackfillItems(details: {
+   ctx: CompiledSharedOptions;
+-  pgPool: Pool;
++  withPgClient: WithPgClient;
+   events: WorkerEvents;
+   cron: Cron;
+   workerSchema: string;
+@@ -205,7 +215,7 @@ async function registerAndBackfillItems(details: {
+ }) {
+   const {
+     ctx,
+-    pgPool,
++    withPgClient,
+     cron,
+     workerSchema,
+     preparedStatements,
+@@ -215,8 +225,10 @@ async function registerAndBackfillItems(details: {
+     useNodeTime,
+   } = details;
+   // First, scan the DB to get our starting point.
+-  const { rows } = await pgPool.query<KnownCrontab>(
+-    `SELECT * FROM ${escapedWorkerSchema}._private_known_crontabs as known_crontabs`,
++  const { rows } = await withPgClient((client) =>
++    client.query<KnownCrontab>(
++      `SELECT * FROM ${escapedWorkerSchema}._private_known_crontabs as known_crontabs`,
++    ),
+   );
+ 
+   const { backfillItemsAndDates, unknownIdentifiers } =
+@@ -224,14 +236,16 @@ async function registerAndBackfillItems(details: {
+ 
+   if (unknownIdentifiers.length) {
+     // They're known now.
+-    await pgPool.query(
+-      `
++    await withPgClient((client) =>
++      client.query(
++        `
+       INSERT INTO ${escapedWorkerSchema}._private_known_crontabs AS known_crontabs (identifier, known_since)
+       SELECT identifier, $2::timestamptz
+       FROM unnest($1::text[]) AS unnest (identifier)
+       ON CONFLICT DO NOTHING
+       `,
+-      [unknownIdentifiers, startTime.toISOString()],
++        [unknownIdentifiers, startTime.toISOString()],
++      ),
+     );
+   }
+ 
+@@ -296,7 +310,7 @@ async function registerAndBackfillItems(details: {
+           timestamp: ts,
+         });
+         await scheduleCronJobs(
+-          pgPool,
++          withPgClient,
+           escapedWorkerSchema,
+           itemsToBackfill,
+           ts,
+@@ -342,6 +356,13 @@ export const runCron = (
+     },
+   } = compiledSharedOptions;
+ 
++  /** Stop waiting for PostgreSQL's answer soon after we're released */
++  const releaseCountdown = new Countdown();
++  const withPgClient = limitWithPgClient(
++    makeWithPgClientFromPool(pgPool),
++    releaseCountdown,
++  );
++
+   const promise = defer();
+   let timeout: NodeJS.Timeout | null = null;
+ 
+@@ -367,13 +388,23 @@ export const runCron = (
+ 
+   let attempts = 0;
+   function restartCronAfterDelay(error: Error) {
++    if (!cron._active) {
++      logger.error(`Cron hit an error whilst shutting down: ${error}`, {
++        error,
++      });
++      return stop();
++    }
+     ++attempts;
+     const delay = calculateDelay(attempts - 1, CRON_RETRY);
+     logger.error(
+       `Cron hit an error; restarting in ${delay}ms (attempt ${attempts}): ${error}`,
+       { error, attempts },
+     );
+-    sleep(delay).then(cronMain).catch(restartCronAfterDelay);
++    // Using `timeout` means that `release()` needn't wait for this
++    timeout = setTimeout(() => {
++      timeout = null;
++      cronMain().catch(restartCronAfterDelay);
++    }, delay);
+   }
+ 
+   async function cronMain() {
+@@ -389,7 +420,7 @@ export const runCron = (
+     // work due to known_crontabs.last_execution having been updated.
+     await registerAndBackfillItems({
+       ctx,
+-      pgPool,
++      withPgClient,
+       events,
+       cron,
+       workerSchema,
+@@ -512,7 +543,7 @@ export const runCron = (
+             jobsAndIdentifiers,
+           });
+           await scheduleCronJobs(
+-            pgPool,
++            withPgClient,
+             escapedWorkerSchema,
+             jobsAndIdentifiers,
+             ts,
+@@ -557,6 +588,8 @@ export const runCron = (
+         if (timeout) {
+           // Next loop is queued; lets cancel it early
+           stop();
++        } else {
++          releaseCountdown.start();
+         }
+       }
+       return promise;
+diff --git a/src/helpers.ts b/src/helpers.ts
+index ca26d10..c197f38 100644
+--- a/src/helpers.ts
++++ b/src/helpers.ts
+@@ -1,5 +1,6 @@
+ import type { Pool, PoolClient } from "pg";
+ 
++import { DatabaseUnresponsiveError } from "./countdown.ts";
+ import type { Deferred } from "./deferred.ts";
+ import defer from "./deferred.ts";
+ import type {
+@@ -276,14 +277,41 @@ export function makeWithPgClientFromPool(pgPool: Pool) {
+     callback: (pgClient: PoolClient) => Promise<T>,
+   ) {
+     const client = await pgPool.connect();
++    let releaseError: Error | undefined;
+     try {
+       return await callback(client);
++    } catch (e) {
++      if (e instanceof DatabaseUnresponsiveError) {
++        // There's still a query in progress on this client, so it mustn't be
++        // reused; passing the error has the pool destroy the connection.
++        releaseError = e;
++      }
++      throw e;
+     } finally {
+-      await client.release();
++      await client.release(releaseError);
++      if (releaseError) {
++        discardIdleClients(pgPool);
++      }
+     }
+   };
+ }
+ 
++/**
++ * If one connection is dead then the idle ones probably are too (e.g. because a
++ * firewall forgot about them), so discard them such that the next attempt will
++ * use a new connection.
++ */
++function discardIdleClients(pgPool: Pool) {
++  for (let i = pgPool.idleCount; i > 0; i--) {
++    pgPool.connect().then(
++      (client) => client.release(true),
++      () => {
++        /* The pool has ended; nothing to discard */
++      },
++    );
++  }
++}
++
+ export function makeWithPgClientFromClient(pgClient: PoolClient) {
+   return async <T>(callback: (pgClient: PoolClient) => Promise<T>) => {
+     return callback(pgClient);
+diff --git a/src/lib.ts b/src/lib.ts
+index 26397cf..cabda20 100644
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -7,10 +7,15 @@ import {
+   orderedApply,
+   resolvePreset,
+ } from "graphile-config";
+-import type { Pool, PoolClient, PoolConfig } from "pg";
++import type { Client, ClientConfig, Pool, PoolClient, PoolConfig } from "pg";
+ import pg from "pg";
+ 
+ import type { makeWorkerPresetWorkerOptions } from "./config.ts";
++import type { Countdown, Expiry } from "./countdown.ts";
++import {
++  DatabaseUnresponsiveError,
++  SHUTDOWN_DATABASE_TIMEOUT,
++} from "./countdown.ts";
+ import { migrations } from "./generated/sql.ts";
+ import {
+   makeAddJob,
+@@ -369,14 +374,54 @@ function makeNewPool(
+   releasers: Releasers,
+   poolOptions: PoolConfig,
+ ) {
+-  const pgPool = new pg.Pool(poolOptions);
++  /** Clients that are in the process of connecting */
++  const connecting = new Set<OwnClient>();
++  class OwnClient extends pg.Client {
++    constructor(config?: ClientConfig) {
++      super(config);
++      connecting.add(this);
++      this.once("connect", () => connecting.delete(this));
++      this.once("end", () => connecting.delete(this));
++    }
++
++    end(): Promise<void>;
++    end(callback: (err: Error) => void): void;
++    end(callback?: (err: Error) => void): Promise<void> | void {
++      // This asks PostgreSQL to close the connection. If it has stopped
++      // answering that won't happen, and the open socket would prevent the
++      // process from exiting; so hang up on it ourselves.
++      const timer = setTimeout(() => hangUp(this), SHUTDOWN_DATABASE_TIMEOUT);
++      timer.unref();
++      this.once("end", () => clearTimeout(timer));
++      return callback ? super.end(callback) : super.end();
++    }
++  }
++  const pgPool = new pg.Pool({
++    ...poolOptions,
++    Client: OwnClient,
++  } as PoolConfig);
+   releasers.push(() => {
+     pgPool.end();
++    // The pool only ends clients once they've finished connecting, which won't
++    // happen if PostgreSQL has stopped answering.
++    setTimeout(
++      () => connecting.forEach(hangUp),
++      SHUTDOWN_DATABASE_TIMEOUT,
++    ).unref();
+   });
+   installErrorHandlers(compiledSharedOptions, releasers, pgPool);
+   return pgPool;
+ }
+ 
++/** Closes the connection without waiting for PostgreSQL's cooperation. */
++function hangUp(client: Client) {
++  // `connection` isn't in the types
++  const { connection } = client as Client & {
++    connection?: { stream?: { destroy?(): void } };
++  };
++  connection?.stream?.destroy?.();
++}
++
+ function installErrorHandlers(
+   compiledSharedOptions: CompiledSharedOptions,
+   releasers: Releasers,
+@@ -637,8 +682,46 @@ export function getRetryOptionsForError(
+ 
+ const MAX_RETRIES = 100;
+ 
++/**
++ * If PostgreSQL doesn't answer it could be that just our existing connections
++ * are dead (e.g. a firewall forgot about them), so it's worth trying a new one;
++ * but don't keep trying since we only get here if we're shutting down.
++ */
++export const MAX_UNANSWERED_ATTEMPTS = 2;
++
++/**
++ * Wraps `withPgClient` such that once `countdown` has started PostgreSQL only
++ * has a limited time to answer. Only for Graphile Worker's own queries: how
++ * long the user's queries may take is not up to us.
++ *
++ * `withRetries` must finish all of its attempts within that same time, unless
++ * you pass a different `retriesCountdown`.
++ */
++export function limitWithPgClient(
++  withPgClient: WithPgClient,
++  countdown: Countdown,
++  retriesCountdown = countdown,
++): EnhancedWithPgClient {
++  const limitedWithPgClient: WithPgClient = (callback) =>
++    countdown.limit((expiry) =>
++      withPgClient((client) =>
++        // It might have taken so long to get a client that we've already given
++        // up, in which case we must not issue the query.
++        expiry.expired
++          ? expiry.promise
++          : Promise.race([callback(client), expiry.promise]),
++      ),
++    );
++  return makeEnhancedWithPgClient(limitedWithPgClient, retriesCountdown);
++}
++
++/**
++ * @param countdown - if specified, limits the total time spent (across all
++ * attempts) in `withRetries` once this countdown has started.
++ */
+ export function makeEnhancedWithPgClient(
+   withPgClient: WithPgClient | EnhancedWithPgClient,
++  countdown?: Countdown,
+ ): EnhancedWithPgClient {
+   if (
+     "withRetries" in withPgClient &&
+@@ -647,13 +730,29 @@ export function makeEnhancedWithPgClient(
+     return withPgClient;
+   }
+   const enhancedWithPgClient = withPgClient as EnhancedWithPgClient;
+-  enhancedWithPgClient.withRetries = async (...args) => {
++  const withRetries = async <T>(
++    callback: (pgClient: PoolClient) => Promise<T>,
++    expiry?: Expiry,
++  ): Promise<T> => {
+     let lastError!: Error;
++    let unansweredAttempts = 0;
+     for (let attempts = 0; attempts < MAX_RETRIES; attempts++) {
+       try {
+-        return await withPgClient(...args);
++        return await withPgClient(callback);
+       } catch (rawE) {
+         const e = coerceError(rawE);
++        if (expiry?.expired) {
++          throw e;
++        }
++        if (e instanceof DatabaseUnresponsiveError) {
++          if (++unansweredAttempts >= MAX_UNANSWERED_ATTEMPTS) {
++            throw e;
++          }
++          // We've already waited long enough so try again straight away, but
++          // first let the pool get rid of the dead connection(s).
++          await sleepUntilExpired(0, expiry);
++          continue;
++        }
+         const retryable = getRetryOptionsForError(e);
+         if (retryable) {
+           lastError = e;
+@@ -664,7 +763,7 @@ export function makeEnhancedWithPgClient(
+             multiplier: 1.5,
+           });
+           // Try again in backoffMS
+-          await sleep(delay);
++          await sleepUntilExpired(delay, expiry);
+         } else {
+           throw e;
+         }
+@@ -673,12 +772,33 @@ export function makeEnhancedWithPgClient(
+     console.error(`Retried ${MAX_RETRIES} times, and still failed:`, lastError);
+     throw lastError;
+   };
++  enhancedWithPgClient.withRetries = countdown
++    ? (callback) => countdown.limit((expiry) => withRetries(callback, expiry))
++    : (callback) => withRetries(callback);
+   return enhancedWithPgClient;
+ }
+ 
+ export const sleep = (ms: number) =>
+   new Promise<void>((resolve) => setTimeout(resolve, ms));
+ 
++/** Like `sleep()`, but wakes up (and rejects) if we run out of time. */
++export async function sleepUntilExpired(ms: number, expiry?: Expiry) {
++  if (!expiry) {
++    return sleep(ms);
++  }
++  let timer: NodeJS.Timeout | undefined;
++  try {
++    await Promise.race([
++      new Promise<void>((resolve) => {
++        timer = setTimeout(resolve, ms);
++      }),
++      expiry.promise,
++    ]);
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
+ export function coerceError(
+   err: unknown,
+ ): Error & { code?: unknown; syscall?: unknown } {
+diff --git a/src/localQueue.ts b/src/localQueue.ts
+index a21ee6f..c4382a4 100644
+--- a/src/localQueue.ts
++++ b/src/localQueue.ts
+@@ -196,6 +196,9 @@ export class LocalQueue {
+    */
+   private errors: Error[] = [];
+ 
++  /** Set once `_finPromise` has been settled. */
++  private finished = false;
++
+   /**
+    * A count of the number of "background" processes such as fetching or
+    * returning jobs such that we can avoid exiting until all background tasks
+@@ -310,6 +313,7 @@ export class LocalQueue {
+     assert.equal(this.mode, "RELEASED");
+     assert.equal(this.backgroundCount, 0);
+     assert.equal(this.jobQueue.length, 0);
++    this.finished = true;
+     if (this.errors.length === 1) {
+       this._finPromise.reject(this.errors[0]);
+     } else if (this.errors.length > 1) {
+@@ -354,7 +358,7 @@ export class LocalQueue {
+    * need to handle errors yourself!
+    */
+   private background(promise: Promise<void>) {
+-    if (this.mode === "RELEASED" && this.backgroundCount === 0) {
++    if (this.finished) {
+       throw new Error(
+         `Cannot background something when the queue is already released`,
+       );
+diff --git a/src/main.ts b/src/main.ts
+index 54a3a84..b1ecf44 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -4,6 +4,7 @@ import { EventEmitter } from "events";
+ import type { Notification, Pool, PoolClient } from "pg";
+ import { inspect } from "util";
+ 
++import { Countdown, DatabaseUnresponsiveError } from "./countdown.ts";
+ import type { Deferred } from "./deferred.ts";
+ import defer from "./deferred.ts";
+ import {
+@@ -28,10 +29,12 @@ import {
+   calculateDelay,
+   coerceError,
+   getRetryOptionsForError,
++  limitWithPgClient,
+   makeEnhancedWithPgClient,
++  MAX_UNANSWERED_ATTEMPTS,
+   processSharedOptions,
+   safeEmit,
+-  sleep,
++  sleepUntilExpired,
+   tryParseJson,
+ } from "./lib.ts";
+ import { LocalQueue } from "./localQueue.ts";
+@@ -276,8 +279,10 @@ export function runTaskListInternal(
+   const withPgClient = makeEnhancedWithPgClient(
+     makeWithPgClientFromPool(pgPool),
+   );
++  const shutdownCountdown = new Countdown();
+   const workerPool = _runTaskList(compiledSharedOptions, tasks, withPgClient, {
+     continuous: true,
++    shutdownCountdown,
+     onTerminate() {
+       return resetLockedAtPromise;
+     },
+@@ -327,7 +332,7 @@ export function runTaskListInternal(
+   const resetLocked = () => {
+     resetLockedAtPromise = resetLockedAt(
+       compiledSharedOptions,
+-      withPgClient,
++      limitWithPgClient(withPgClient, shutdownCountdown),
+     ).then(
+       () => {
+         resetLockedAtPromise = undefined;
+@@ -390,7 +395,7 @@ export function runTaskListInternal(
+   const listenForChanges = (
+     err: Error | undefined,
+     maybeClient: PoolClient | undefined,
+-    releaseClient: () => void,
++    releaseClient: (err?: Error) => void,
+   ) => {
+     if (!workerPool._active) {
+       // We were released, release this new client and abort
+@@ -515,17 +520,25 @@ export function runTaskListInternal(
+       // TODO: ideally we'd only stop handling errors once all pending queries are complete; but either way we shouldn't try again!
+       client.removeListener("error", onErrorReleaseClientAndTryAgain);
+       safeEmit(ctx, "pool:listen:release", { ctx, workerPool, client });
++      let releaseError: Error | undefined;
++      // Whatever the reason we're releasing, don't wait forever.
++      const countdown = new Countdown();
++      countdown.start();
+       try {
+-        await client.query(
+-          'UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";',
++        await countdown.limit(() =>
++          client.query('UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";'),
+         );
+       } catch (error) {
++        if (error instanceof DatabaseUnresponsiveError) {
++          // Destroy the connection; it's still busy so it can't be reused
++          releaseError = error;
++        }
+         /* ignore errors */
+         logger.error(`Error occurred attempting to UNLISTEN: ${error}`, {
+           error,
+         });
+       }
+-      return releaseClient();
++      return releaseClient(releaseError);
+     }
+ 
+     // On error, release this client and try again
+@@ -580,6 +593,8 @@ export function _runTaskList(
+     autostart?: boolean;
+     onDeactivate?: () => Promise<void> | void;
+     onTerminate?: () => Promise<void> | void;
++    /** We'll start this when the pool starts to shut down */
++    shutdownCountdown?: Countdown;
+   },
+ ): WorkerPool {
+   const workerShared = makeWorkerShared({
+@@ -605,7 +620,26 @@ export function _runTaskList(
+     autostart: rawAutostart = true,
+     onTerminate,
+     onDeactivate,
++    shutdownCountdown = new Countdown(),
+   } = options;
++  const forcefulShutdownCountdown = new Countdown();
++
++  // Our own queries must not prevent us from shutting down if PostgreSQL stops
++  // answering, so they use these. (Tasks and plugins are given the original
++  // `withPgClient`.)
++
++  /** For fetching jobs: once we're shutting down we don't need any more. */
++  const fetchWithPgClient = limitWithPgClient(withPgClient, shutdownCountdown);
++  /**
++   * For recording what happened to a job. We don't want to lose that, so
++   * `withRetries` continues to retry errors (e.g. because PostgreSQL is
++   * restarting) during graceful shutdown; forceful shutdown limits it.
++   */
++  const outcomeWithPgClient = limitWithPgClient(
++    withPgClient,
++    shutdownCountdown,
++    forcefulShutdownCountdown,
++  );
+ 
+   let autostart = rawAutostart;
+   const { logger, middleware } = compiledSharedOptions;
+@@ -639,6 +673,7 @@ export function _runTaskList(
+     if (!deactivatePromise) {
+       assert.equal(workerPool._active, true);
+       workerPool._active = false;
++      shutdownCountdown.start();
+ 
+       deactivatePromise = (async () => {
+         const errors: Error[] = [];
+@@ -908,7 +943,7 @@ export function _runTaskList(
+                 );
+                 const cancelledJobs = await failJobs(
+                   compiledSharedOptions,
+-                  withPgClient,
++                  outcomeWithPgClient,
+                   workerPool.id,
+                   jobsToRelease,
+                   message,
+@@ -1012,6 +1047,7 @@ export function _runTaskList(
+           });
+           try {
+             logger.debug(`Attempting forceful shutdown`);
++            forcefulShutdownCountdown.start();
+             const timeout = new Promise<void>((_resolve, reject) => {
+               const t = setTimeout(
+                 () => reject(new Error("Timed out")),
+@@ -1093,7 +1129,7 @@ export function _runTaskList(
+               try {
+                 const cancelledJobs = await failJobs(
+                   compiledSharedOptions,
+-                  withPgClient,
++                  outcomeWithPgClient,
+                   workerPool.id,
+                   forceFailedJobs,
+                   message,
+@@ -1222,7 +1258,7 @@ export function _runTaskList(
+       ? new LocalQueue(
+           compiledSharedOptions,
+           tasks,
+-          withPgClient,
++          fetchWithPgClient,
+           workerPool,
+           localQueueSize,
+           continuous,
+@@ -1251,7 +1287,7 @@ export function _runTaskList(
+         }
+         const jobs = await batchGetJobs(
+           compiledSharedOptions,
+-          withPgClient,
++          fetchWithPgClient,
+           tasks,
+           workerPool.id,
+           flagsToSkip,
+@@ -1260,6 +1296,27 @@ export function _runTaskList(
+         return jobs[0];
+       };
+ 
++  const onCompleteJobsError = (error: unknown, jobs: ReadonlyArray<DbJob>) => {
++    safeEmit(ctx, "pool:fatalError", {
++      ctx,
++      error,
++      workerPool,
++      action: "completeJob",
++    });
++    logger.error(
++      `Failed to complete jobs '${jobs
++        .map((j) => j.id)
++        .join("', '")}':\n${String(error)}`,
++      { fatalError: error, jobs },
++    );
++    if (!workerPool._shuttingDown) {
++      // This is the reason for shutdown
++      _finErrors.push(coerceError(error));
++      workerPool.gracefulShutdown(
++        `Could not completeJobs; queue is in an inconsistent state; aborting.`,
++      );
++    }
++  };
+   const { release: releaseCompleteJob, fn: completeJob }: Batcher<DbJob> =
+     completeJobBatchDelay >= 0
+       ? batch(
+@@ -1268,42 +1325,49 @@ export function _runTaskList(
+           (jobs) =>
+             batchCompleteJobs(
+               compiledSharedOptions,
+-              withPgClient, // batch handles retries and adds backpressure
++              outcomeWithPgClient, // batch handles retries and adds backpressure
+               workerPool,
+               jobs,
+             ),
+-          (error, jobs) => {
+-            safeEmit(ctx, "pool:fatalError", {
+-              ctx,
+-              error,
+-              workerPool,
+-              action: "completeJob",
+-            });
+-            logger.error(
+-              `Failed to complete jobs '${jobs
+-                .map((j) => j.id)
+-                .join("', '")}':\n${String(error)}`,
+-              { fatalError: error, jobs },
+-            );
+-            if (!workerPool._shuttingDown) {
+-              // This is the reason for shutdown
+-              _finErrors.push(coerceError(error));
+-              workerPool.gracefulShutdown(
+-                `Could not completeJobs; queue is in an inconsistent state; aborting.`,
+-              );
+-            }
+-          },
++          onCompleteJobsError,
+           BATCH_RETRY_OPTIONS,
++          forcefulShutdownCountdown,
+         )
+-      : unbatched((job) =>
+-          batchCompleteJobs(
+-            compiledSharedOptions,
+-            withPgClient.withRetries,
+-            workerPool,
+-            [job],
+-          ),
++      : unbatched(
++          (job) =>
++            batchCompleteJobs(
++              compiledSharedOptions,
++              outcomeWithPgClient.withRetries,
++              workerPool,
++              [job],
++            ),
++          onCompleteJobsError,
+         );
+ 
++  const onFailJobsError = (
++    error: unknown,
++    specs: ReadonlyArray<FailJobSpec>,
++  ) => {
++    safeEmit(ctx, "pool:fatalError", {
++      ctx,
++      error,
++      workerPool,
++      action: "failJob",
++    });
++    logger.error(
++      `Failed to fail jobs '${specs
++        .map((spec) => spec.job.id)
++        .join("', '")}':\n${String(error)}`,
++      { fatalError: error, specs },
++    );
++    if (!workerPool._shuttingDown) {
++      // This is the reason for shutdown
++      _finErrors.push(coerceError(error));
++      workerPool.gracefulShutdown(
++        `Could not failJobs; queue is in an inconsistent state; aborting.`,
++      );
++    }
++  };
+   const { release: releaseFailJob, fn: failJob }: Batcher<FailJobSpec> =
+     failJobBatchDelay >= 0
+       ? batch(
+@@ -1312,40 +1376,23 @@ export function _runTaskList(
+           (specs) =>
+             batchFailJobs(
+               compiledSharedOptions,
+-              withPgClient, // batch handles retries and adds backpressure
++              outcomeWithPgClient, // batch handles retries and adds backpressure
+               workerPool,
+               specs,
+             ),
+-          (error, specs) => {
+-            safeEmit(ctx, "pool:fatalError", {
+-              ctx,
+-              error,
+-              workerPool,
+-              action: "failJob",
+-            });
+-            logger.error(
+-              `Failed to fail jobs '${specs
+-                .map((spec) => spec.job.id)
+-                .join("', '")}':\n${String(error)}`,
+-              { fatalError: error, specs },
+-            );
+-            if (!workerPool._shuttingDown) {
+-              // This is the reason for shutdown
+-              _finErrors.push(coerceError(error));
+-              workerPool.gracefulShutdown(
+-                `Could not failJobs; queue is in an inconsistent state; aborting.`,
+-              );
+-            }
+-          },
++          onFailJobsError,
+           BATCH_RETRY_OPTIONS,
++          forcefulShutdownCountdown,
+         )
+-      : unbatched((spec) =>
+-          batchFailJobs(
+-            compiledSharedOptions,
+-            withPgClient.withRetries,
+-            workerPool,
+-            [spec],
+-          ),
++      : unbatched(
++          (spec) =>
++            batchFailJobs(
++              compiledSharedOptions,
++              outcomeWithPgClient.withRetries,
++              workerPool,
++              [spec],
++            ),
++          onFailJobsError,
+         );
+ 
+   const createNewWorkerInPool = () => {
+@@ -1441,14 +1488,19 @@ export const runTaskListOnce = (
+   );
+   const compiledSharedOptions = processSharedOptions(options);
+ 
++  const shutdownCountdown = new Countdown();
+   const pool = _runTaskList(compiledSharedOptions, tasks, withPgClient, {
++    shutdownCountdown,
+     concurrency: 1,
+     autostart: false,
+     noHandleSignals: options.noHandleSignals,
+     continuous: false,
+   });
+ 
+-  const resetPromise = resetLockedAt(compiledSharedOptions, withPgClient);
++  const resetPromise = resetLockedAt(
++    compiledSharedOptions,
++    limitWithPgClient(withPgClient, shutdownCountdown),
++  );
+ 
+   resetPromise.then(
+     () => {
+@@ -1469,10 +1521,12 @@ export const runTaskListOnce = (
+ /**
+  * Runs `callback` for each spec straight away (no batching), but tracks in
+  * flight promises so that `release()` can wait for them (since workers don't
+- * await `completeJob`/`failJob`).
++ * await `completeJob`/`failJob`). `onUnresponsive` is called if we had to give
++ * up because PostgreSQL stopped answering whilst we were shutting down.
+  */
+ function unbatched<TSpec>(
+   callback: (spec: TSpec) => Promise<void>,
++  onUnresponsive: (error: unknown, specs: ReadonlyArray<TSpec>) => void,
+ ): Batcher<TSpec> {
+   const pending = new Set<Promise<void>>();
+   return {
+@@ -1482,7 +1536,13 @@ function unbatched<TSpec>(
+       }
+     },
+     fn(spec) {
+-      const promise = callback(spec);
++      const promise = callback(spec).catch((error) => {
++        if (error instanceof DatabaseUnresponsiveError) {
++          onUnresponsive(error, [spec]);
++        } else {
++          throw error;
++        }
++      });
+       pending.add(promise);
+       void promise.finally(() => pending.delete(promise));
+       return promise;
+@@ -1491,7 +1551,7 @@ function unbatched<TSpec>(
+ }
+ 
+ /**
+- * On error we'll retry according to retryOptions.
++ * On error we'll retry according to retryOptions, unless we run out of time.
+  */
+ function batch<TSpec, TResult>(
+   opName: string,
+@@ -1501,7 +1561,8 @@ function batch<TSpec, TResult>(
+     error: unknown,
+     specs: ReadonlyArray<TSpec>,
+   ) => void | Promise<void>,
+-  retryOptions?: RetryOptions,
++  retryOptions: RetryOptions,
++  countdown: Countdown,
+ ): Batcher<TSpec> {
+   let pending = 0;
+   let releasing = false;
+@@ -1535,48 +1596,58 @@ function batch<TSpec, TResult>(
+     }
+   }
+ 
+-  const callback = retryOptions
+-    ? async (specs: ReadonlyArray<TSpec>): Promise<TResult> => {
+-        let lastError: ReturnType<typeof coerceError> | undefined;
+-        for (
+-          let previousAttempts = 0;
+-          previousAttempts < retryOptions.maxAttempts;
+-          previousAttempts++
+-        ) {
+-          if (previousAttempts > 0) {
+-            const code = lastError?.code as string;
+-            const retryable = getRetryOptionsForError(lastError);
+-            const delay = calculateDelay(previousAttempts - 1, {
+-              ...retryOptions,
+-              // NOTE: `retryable` might be undefined, in which case `retryOptions` wins
+-              ...retryable,
+-            });
+-            console.error(
+-              `${opName}: attempt ${previousAttempts}/${
+-                retryOptions.maxAttempts
+-              } failed${
+-                code ? ` with code ${JSON.stringify(code)}` : ``
+-              }; retrying after ${delay.toFixed(0)}ms. Error: ${lastError}`,
+-            );
+-            await sleep(delay);
++  const callback = (specs: ReadonlyArray<TSpec>): Promise<TResult> =>
++    countdown.limit(async (expiry) => {
++      let lastError: ReturnType<typeof coerceError> | undefined;
++      let unansweredAttempts = 0;
++      for (
++        let previousAttempts = 0;
++        previousAttempts < retryOptions.maxAttempts;
++        previousAttempts++
++      ) {
++        if (previousAttempts > 0) {
++          const code = lastError?.code as string;
++          const retryable = getRetryOptionsForError(lastError);
++          const delay = calculateDelay(previousAttempts - 1, {
++            ...retryOptions,
++            // NOTE: `retryable` might be undefined, in which case `retryOptions` wins
++            ...retryable,
++          });
++          console.error(
++            `${opName}: attempt ${previousAttempts}/${
++              retryOptions.maxAttempts
++            } failed${
++              code ? ` with code ${JSON.stringify(code)}` : ``
++            }; retrying after ${delay.toFixed(0)}ms. Error: ${lastError}`,
++          );
++          await sleepUntilExpired(delay, expiry);
++        }
++        try {
++          const result = await rawCallback(specs);
++          // We succeeded - remove backpressure.
++          allgood();
++          return result;
++        } catch (e) {
++          lastError = coerceError(e);
++          if (expiry.expired) {
++            // This batch has already been given up on (see `limit()`)
++            break;
+           }
+-          try {
+-            const result = await rawCallback(specs);
+-            // We succeeded - remove backpressure.
+-            allgood();
+-            return result;
+-          } catch (e) {
+-            // Tell other callers to wait until we're successful again (i.e. apply backpressure)
+-            holdup();
+-            lastError = coerceError(e);
++          // Tell other callers to wait until we're successful again (i.e. apply backpressure)
++          holdup();
++          if (
++            lastError instanceof DatabaseUnresponsiveError &&
++            ++unansweredAttempts >= MAX_UNANSWERED_ATTEMPTS
++          ) {
++            break;
+           }
+         }
+-        throw (
+-          lastError ??
+-          new Error(`Failed after ${retryOptions.maxAttempts} attempts`)
+-        );
+       }
+-    : rawCallback;
++      throw (
++        lastError ??
++        new Error(`Failed after ${retryOptions.maxAttempts} attempts`)
++      );
++    });
+ 
+   let currentBatch: TSpec[] | null = null;
+   function handleSpec(spec: TSpec) {
+diff --git a/src/runner.ts b/src/runner.ts
+index 7613189..6f50dda 100644
+--- a/src/runner.ts
++++ b/src/runner.ts
+@@ -183,13 +183,23 @@ function buildRunner(input: {
+       }
+       return Promise.all(promises).then(
+         () => release(),
+-        (error) => {
++        async (error) => {
+           logger.error(
+             `Error occurred whilst attempting to release runner options: ${
+               coerceError(error).message
+             }`,
+             { error },
+           );
++          // We must still release everything (including the pool), otherwise
++          // we could prevent the process from exiting.
++          try {
++            await release();
++          } catch (e) {
++            logger.error(
++              `Error occurred whilst releasing: ${coerceError(e).message}`,
++              { error: e },
++            );
++          }
+         },
+       );
+     } else {
+diff --git a/src/taskIdentifiers.ts b/src/taskIdentifiers.ts
+index a739270..456c0c8 100644
+--- a/src/taskIdentifiers.ts
++++ b/src/taskIdentifiers.ts
+@@ -69,6 +69,12 @@ export function getTaskDetails(
+       cache.lastStr = str;
+       return cache.lastDigest;
+     })();
++    cache.lastDigest.catch(() => {
++      // Don't cache the failure
++      if (cache.lastStr === str) {
++        cache.lastStr = "";
++      }
++    });
+   }
+   return cache.lastDigest;
+ }
+diff --git a/src/worker.ts b/src/worker.ts
+index 4eaf568..33d3639 100644
+--- a/src/worker.ts
++++ b/src/worker.ts
+@@ -94,7 +94,8 @@ export function makeNewWorker(
+       active = false;
+       safeEmit(ctx, "worker:release", { ctx, worker });
+ 
+-      if (cancelDoNext()) {
++      if (cancelDoNext() || worker._start !== null) {
++        // We're idle, or were never started
+         workerDeferred.resolve();
+       } else if (force) {
+         // TODO: do `abortController.abort()` instead
+@@ -133,8 +134,10 @@ export function makeNewWorker(
+     _start: autostart
+       ? null
+       : () => {
+-          doNext(true);
+           worker._start = null;
++          if (active) {
++            doNext(true);
++          }
+         },
+   };
+ 
+diff --git a/website/docs/error-handling.md b/website/docs/error-handling.md
+index 3607c11..e303b2d 100644
+--- a/website/docs/error-handling.md
++++ b/website/docs/error-handling.md
+@@ -25,6 +25,15 @@ will trigger a forceful shutdown: all running jobs will be &ldquo;failed&rdquo;
+ (i.e. will retry on another worker after their exponential back-off) and then
+ the worker will exit.
+ 
++Once shutdown has begun, Graphile Worker will not wait indefinitely for a
++PostgreSQL server that has stopped answering (e.g. because the host froze, or
++the network is silently dropping packets). Each of the worker&apos;s own queries
++is given 5 seconds, after which its connection is closed; writing the outcome of
++a job is attempted twice. If the outcome of a job could not be written then the
++job may remain locked, see [Instantaneous exit](#instantaneous-exit) below. This
++does not apply to your tasks: a graceful shutdown waits for them to complete, no
++matter how long they, or the queries they issue, take.
++
+ ## Instantaneous exit
+ 
+ If the worker is terminated in a way that cannot be handled (e.g.

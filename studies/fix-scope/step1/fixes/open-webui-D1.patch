@@ -1,0 +1,162 @@
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..6330cfa 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -361,6 +361,12 @@ try:
+ except ValueError:
+     DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL = 60.0
+ 
++# Seconds the database may leave pings unanswered during shutdown before the process exits anyway. 0 disables.
++try:
++    SHUTDOWN_DATABASE_TIMEOUT = float(os.getenv('SHUTDOWN_DATABASE_TIMEOUT', '10'))
++except ValueError:
++    SHUTDOWN_DATABASE_TIMEOUT = 10.0
++
+ DATABASE_ENABLE_SESSION_SHARING = os.getenv('DATABASE_ENABLE_SESSION_SHARING', 'False').lower() == 'true'
+ ENABLE_PUBLIC_ACTIVE_USERS_COUNT = os.getenv('ENABLE_PUBLIC_ACTIVE_USERS_COUNT', 'True').lower() == 'true'
+ RESET_CONFIG_ON_START = os.getenv('RESET_CONFIG_ON_START', 'False').lower() == 'true'
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..7a7dca5 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -43,6 +43,11 @@ from starsessions import (
+ )
+ from starsessions.stores.redis import RedisStore
+ 
++from open_webui.utils.shutdown import exit_if_database_hangs, restore_sigterm, use_default_sigterm
++
++# The imports below run migrations, and a signal handler can't run while those are stuck on the database.
++use_default_sigterm()
++
+ from open_webui.utils.machines import machine_id_of, normalize_machine_id
+ from open_webui.config import (
+     BROWSER_SESSION_IDLE_SECONDS,
+@@ -411,6 +416,10 @@ https://github.com/open-webui/open-webui
+ async def lifespan(app: FastAPI):
+     app.state.main_loop = asyncio.get_running_loop()
+ 
++    # First, so that a startup stuck on the database can be stopped too. SQLite has no server to wait for.
++    if engine.dialect.name != 'sqlite':
++        exit_if_database_hangs(_sync_db_ping)
++
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+         # asyncio offloads bypass AnyIO's limiter, so configure both before the first offload.
+         anyio.to_thread.current_default_thread_limiter().total_tokens = THREAD_POOL_SIZE
+@@ -3359,3 +3368,5 @@ if os.path.exists(FRONTEND_BUILD_DIR):
+     )
+ else:
+     log.warning(f"Frontend build directory not found at '{FRONTEND_BUILD_DIR}'. Serving API only.")
++
++restore_sigterm()
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..f26bb5e
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,106 @@
++"""Let the process exit while the database is not answering.
++
++A frozen database keeps its connections open, so everything waiting on it waits without end: requests,
++background jobs, health checks in worker threads and the shutdown steps themselves. Cancelling does not
++help, because psycopg then waits for the server to confirm. Once asked to stop, the process therefore
++keeps pinging the database from a separate thread and ends itself if the pings stay unanswered.
++"""
++
++import logging
++import os
++import signal
++import threading
++import time
++from collections.abc import Callable
++from queue import SimpleQueue
++
++from open_webui.env import SHUTDOWN_DATABASE_TIMEOUT
++
++log = logging.getLogger(__name__)
++
++PING_INTERVAL = 1
++
++_sigterm_handler = None
++
++
++def _ping(ping: Callable[[], None], answered: threading.Event) -> None:
++    try:
++        ping()
++    except Exception as e:
++        # PostgreSQL rejecting us ("FATAL: too many clients") is an answer; failing to reach it is not.
++        if 'FATAL' not in str(e):
++            return
++    answered.set()
++
++
++def _exit_once_unanswered(ping: Callable[[], None], signals: SimpleQueue) -> None:
++    signum = signals.get()
++    answered = threading.Event()
++    silence = 0
++    while silence < SHUTDOWN_DATABASE_TIMEOUT:
++        # A new thread each time: one ping can be stuck on a dead pooled connection while the next gets through.
++        threading.Thread(target=_ping, args=(ping, answered), daemon=True).start()
++        time.sleep(PING_INTERVAL)
++        if answered.is_set():
++            answered.clear()
++            silence = 0
++        else:
++            silence += PING_INTERVAL
++
++    log.error('The database has not answered for %s seconds, exiting without waiting for it', silence)
++    # A regular exit would join the threads that are stuck on the database.
++    os._exit(128 + signum)
++
++
++def _stop_requested(handler) -> bool:
++    """Whether uvicorn already got a signal: its handler is a method of the server, and only sets a flag there."""
++    return getattr(getattr(handler, '__self__', None), 'should_exit', False) is True
++
++
++def exit_if_database_hangs(ping: Callable[[], None]) -> None:
++    """From the first SIGTERM or SIGINT on, exit once ``ping`` goes unanswered for SHUTDOWN_DATABASE_TIMEOUT.
++
++    Call this after the server has installed its signal handlers; they still run.
++    """
++    if SHUTDOWN_DATABASE_TIMEOUT <= 0 or threading.current_thread() is not threading.main_thread():
++        return
++
++    # The handler may interrupt any code, so it must not take locks: SimpleQueue.put is reentrant.
++    signals = SimpleQueue()
++
++    def chain(handler):
++        def on_signal(signum, frame):
++            signals.put(signum)
++            handler(signum, frame)
++
++        return on_signal
++
++    for signum in (signal.SIGINT, signal.SIGTERM):
++        handler = signal.getsignal(signum)
++        if callable(handler):
++            signal.signal(signum, chain(handler))
++            if _stop_requested(handler):
++                signals.put(signum)
++
++    threading.Thread(target=_exit_once_unanswered, args=(ping, signals), daemon=True).start()
++
++
++def use_default_sigterm() -> None:
++    """Let SIGTERM end the process at once until ``restore_sigterm``, while there is nothing to shut down yet.
++
++    uvicorn's worker processes import the app with uvicorn's handler installed; a single process does not.
++    """
++    global _sigterm_handler
++    handler = signal.getsignal(signal.SIGTERM)
++    if callable(handler) and threading.current_thread() is threading.main_thread():
++        _sigterm_handler = handler
++        signal.signal(signal.SIGTERM, signal.SIG_DFL)
++        if _stop_requested(handler):
++            signal.raise_signal(signal.SIGTERM)
++
++
++def restore_sigterm() -> None:
++    global _sigterm_handler
++    if _sigterm_handler is not None:
++        signal.signal(signal.SIGTERM, _sigterm_handler)
++        _sigterm_handler = None

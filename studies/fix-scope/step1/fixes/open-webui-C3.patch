@@ -1,0 +1,266 @@
+diff --git a/backend/dev.sh b/backend/dev.sh
+index 9737b3d..62d8474 100755
+--- a/backend/dev.sh
++++ b/backend/dev.sh
+@@ -1,3 +1,4 @@
+ export CORS_ALLOW_ORIGIN="http://localhost:5173;http://localhost:8080"
+ PORT="${PORT:-8080}"
++export UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN="${UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN:-20}"
+ uvicorn open_webui.main:app --port $PORT --host 0.0.0.0 --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-*}" --ws-per-message-deflate "${UVICORN_WS_PER_MESSAGE_DEFLATE:-true}" --reload
+diff --git a/backend/open_webui/__init__.py b/backend/open_webui/__init__.py
+index fc1804f..e858629 100644
+--- a/backend/open_webui/__init__.py
++++ b/backend/open_webui/__init__.py
+@@ -76,7 +76,11 @@ def serve(
+             os.environ['LD_LIBRARY_PATH'] = ':'.join(LD_LIBRARY_PATH)
+ 
+     import open_webui.main  # noqa: F401
+-    from open_webui.env import UVICORN_WORKERS, UVICORN_WS_PER_MESSAGE_DEFLATE
++    from open_webui.env import (
++        UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN,
++        UVICORN_WORKERS,
++        UVICORN_WS_PER_MESSAGE_DEFLATE,
++    )
+ 
+     # On Windows, uvicorn's default loop factory hardcodes ProactorEventLoop,
+     # which is incompatible with psycopg v3 async.  Setting loop='none' lets
+@@ -89,6 +93,7 @@ def serve(
+         port=port,
+         forwarded_allow_ips=os.getenv('FORWARDED_ALLOW_IPS', '*'),
+         workers=UVICORN_WORKERS,
++        timeout_graceful_shutdown=UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN,
+         ws_per_message_deflate=UVICORN_WS_PER_MESSAGE_DEFLATE,
+         loop=loop,
+     )
+@@ -100,13 +105,14 @@ def dev(
+     port: int = 8080,
+     reload: bool = True,
+ ):
+-    from open_webui.env import UVICORN_WS_PER_MESSAGE_DEFLATE
++    from open_webui.env import UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN, UVICORN_WS_PER_MESSAGE_DEFLATE
+ 
+     uvicorn.run(
+         'open_webui.main:app',
+         host=host,
+         port=port,
+         reload=reload,
++        timeout_graceful_shutdown=UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN,
+         forwarded_allow_ips=os.getenv('FORWARDED_ALLOW_IPS', '*'),
+         ws_per_message_deflate=UVICORN_WS_PER_MESSAGE_DEFLATE,
+     )
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..0698c76 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -465,6 +465,13 @@ try:
+ except (ValueError, TypeError):
+     UVICORN_WORKERS = 1
+ 
++# Seconds uvicorn waits for unfinished requests at shutdown before it cancels them. Without a limit, a request
++# stuck on a dependency that stopped answering keeps the process alive. The uvicorn command reads it as well.
++try:
++    UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN = max(int(os.getenv('UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN', '20')), 0)
++except ValueError:
++    UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN = 20
++
+ # tiny delta-stream frames make per-frame websocket compression CPU-bound, allow opting out (true/false)
+ UVICORN_WS_PER_MESSAGE_DEFLATE = os.getenv('UVICORN_WS_PER_MESSAGE_DEFLATE', 'True').lower() == 'true'
+ 
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..9ab7a6f 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import ExitGuard
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -410,6 +411,8 @@ https://github.com/open-webui/open-webui
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
+     app.state.main_loop = asyncio.get_running_loop()
++    exit_guard = ExitGuard()
++    exit_guard.start()
+ 
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+         # asyncio offloads bypass AnyIO's limiter, so configure both before the first offload.
+@@ -572,7 +575,12 @@ async def lifespan(app: FastAPI):
+     app.state.startup_complete = True
+     await publish_event(request, EVENTS.SYSTEM_STARTUP_COMPLETED, source='system')
+ 
+-    yield
++    exit_guard.serving = True
++    try:
++        yield
++    finally:
++        # A second Ctrl+C makes uvicorn skip the steps below; this task is then cancelled here.
++        exit_guard.serving = False
+ 
+     await publish_event(request, EVENTS.SYSTEM_SHUTDOWN_STARTED, source='system')
+     await app_connections.close()
+diff --git a/backend/open_webui/socket/apps.py b/backend/open_webui/socket/apps.py
+index 39f2a7e..03d6623 100644
+--- a/backend/open_webui/socket/apps.py
++++ b/backend/open_webui/socket/apps.py
+@@ -25,6 +25,7 @@ from open_webui.utils.apps import (
+     get_app_response,
+     validate_app_url,
+ )
++from open_webui.utils.shutdown import cancel_tasks
+ from pydantic import BaseModel, ConfigDict, Field, ValidationError
+ from socketio.packet import Packet
+ from sqlalchemy import select, update
+@@ -427,20 +428,20 @@ class AppConnections:
+         return 'connected' if peer and peer.ready else 'connecting' if peer else 'disconnected'
+ 
+     async def close(self):
++        # Every wait is bounded and they add up to less than CLEANUP_TIMEOUT: the database, Redis or an app
++        # may have stopped answering.
+         self.closing = True
+         if self.loop:
+-            self.loop.cancel()
+-            await asyncio.gather(self.loop, return_exceptions=True)
++            await cancel_tasks([self.loop], timeout=1)
+         for peer in self.peers.values():
+             peer.ready = False
+         pending = set().union(*(peer.requests for peer in self.peers.values())) if self.peers else set()
+         if pending:
+-            _, unfinished = await asyncio.wait(pending, timeout=30)
+-            for task in unfinished:
+-                task.cancel()
+-            await asyncio.gather(*unfinished, return_exceptions=True)
+-        for app_id in list(self.peers):
+-            await self.remove(app_id)
++            _, unfinished = await asyncio.wait(pending, timeout=5)
++            await cancel_tasks(unfinished, timeout=1)
++        # Together, so that one unresponsive app does not use up the time of the others.
++        if removals := [asyncio.create_task(self.remove(app_id)) for app_id in list(self.peers)]:
++            await asyncio.wait(removals, timeout=2)
+ 
+ 
+ connections = AppConnections()
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..b975375
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,90 @@
++"""Exit when told to, even if the database, Redis or an upstream has stopped answering.
++
++uvicorn drops unfinished requests after ``UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN``. Nothing in uvicorn or asyncio
++bounds the rest: a startup that waits for a query, tasks that ignore their cancellation, and worker threads
++stuck in a driver, which the interpreter joins before it exits.
++"""
++
++import asyncio
++import functools
++import logging
++import os
++import queue
++import signal
++import threading
++import time
++from collections.abc import Collection
++
++from open_webui.env import UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN
++
++log = logging.getLogger(__name__)
++
++# Seconds for everything after the last request. The steps in lifespan's shutdown must fit in it.
++CLEANUP_TIMEOUT = 10
++
++
++async def cancel_tasks(tasks: Collection[asyncio.Task], timeout: float) -> None:
++    """Cancel tasks and wait for them to stop, but never longer than ``timeout`` seconds."""
++    if not tasks:
++        return
++    for task in tasks:
++        task.cancel()
++    # Not wait_for() or gather(): both wait for the cancelled task, however long that takes.
++    _, pending = await asyncio.wait(tasks, timeout=timeout)
++    for task in pending:
++        # psycopg handles a cancellation by waiting for the server to confirm it; a second one ends that wait.
++        task.cancel()
++
++
++class ExitGuard:
++    """Force the process to exit when it is still running long after SIGTERM or SIGINT."""
++
++    def __init__(self):
++        self.loop = asyncio.get_running_loop()
++        # True while uvicorn handles requests, and so also while it waits for the last ones to finish.
++        self.serving = False
++        # Unlike Event.set(), SimpleQueue.put() is safe in a signal handler that interrupts itself.
++        self.signals = queue.SimpleQueue()
++
++    def start(self) -> None:
++        if threading.current_thread() is not threading.main_thread():
++            return  # Only the main thread can handle signals; the server is embedded in another program.
++
++        for name in ('SIGINT', 'SIGTERM', 'SIGBREAK'):
++            signum = getattr(signal, name, None)
++            handler = signal.getsignal(signum) if signum is not None else None
++            if callable(handler):
++                signal.signal(signum, functools.partial(self._handle_signal, handler))
++        # A thread, because the event loop may be what is stuck.
++        threading.Thread(target=self._watch, name='exit-guard', daemon=True).start()
++
++    def _handle_signal(self, handler, signum, frame) -> None:
++        self.signals.put(signum)
++        handler(signum, frame)
++
++    def _loop_answers(self) -> bool:
++        answered = threading.Event()
++        try:
++            self.loop.call_soon_threadsafe(answered.set)
++        except RuntimeError:
++            return False  # The loop is closed.
++        return answered.wait(1)
++
++    def _watch(self) -> None:
++        signum = self.signals.get()
++        deadline = time.monotonic() + UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN + CLEANUP_TIMEOUT
++        while time.monotonic() < deadline:
++            if self.serving and self._loop_answers():
++                # uvicorn is waiting for requests and applies its own timeout, which its command line can change.
++                deadline = time.monotonic() + CLEANUP_TIMEOUT
++            time.sleep(0.25)
++
++        # Report from another thread: a blocked log output must not keep the process alive either.
++        report = threading.Thread(
++            target=log.error,
++            args=('Shutdown did not finish in time, a dependency may have stopped answering. Forcing exit.',),
++            daemon=True,
++        )
++        report.start()
++        report.join(1)
++        os._exit(128 + signum)
+diff --git a/backend/start.sh b/backend/start.sh
+index fae13d9..65cd4bc 100755
+--- a/backend/start.sh
++++ b/backend/start.sh
+@@ -30,6 +30,8 @@ KEY_FILE="${WEBUI_SECRET_KEY_FILE:-.webui_secret_key}"
+ WEBUI_SECRET_KEY_LENGTH="${WEBUI_SECRET_KEY_LENGTH:-24}"
+ PORT="${PORT:-8080}"
+ HOST="${HOST:-0.0.0.0}"
++# Read by uvicorn itself; env.py has the same default
++export UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN="${UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN:-20}"
+ 
+ if [[ -z "${WEBUI_SECRET_KEY:-}" && -z "${WEBUI_JWT_SECRET_KEY:-}" ]]; then
+   echo "No WEBUI_SECRET_KEY environment variable set, loading from file."
+diff --git a/backend/start_windows.bat b/backend/start_windows.bat
+index 22aaaaf..b02110c 100644
+--- a/backend/start_windows.bat
++++ b/backend/start_windows.bat
+@@ -53,6 +53,8 @@ IF "%WEBUI_SECRET_KEY% %WEBUI_JWT_SECRET_KEY%" == " " (
+ :: Execute uvicorn
+ SET "WEBUI_SECRET_KEY=%WEBUI_SECRET_KEY%"
+ IF "%UVICORN_WORKERS%"=="" SET UVICORN_WORKERS=1
++:: Read by uvicorn itself; env.py has the same default
++IF "%UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN%"=="" SET UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=20
+ if "%UVICORN_WS_PER_MESSAGE_DEFLATE%" == "" set "UVICORN_WS_PER_MESSAGE_DEFLATE=true"
+ uvicorn open_webui.main:app --host "%HOST%" --port "%PORT%" --forwarded-allow-ips %FORWARDED_ALLOW_IPS% --workers %UVICORN_WORKERS% --ws auto --ws-per-message-deflate %UVICORN_WS_PER_MESSAGE_DEFLATE%
+ :: For ssl user uvicorn open_webui.main:app --host "%HOST%" --port "%PORT%" --forwarded-allow-ips '*' --ssl-keyfile "key.pem" --ssl-certfile "cert.pem" --ws auto

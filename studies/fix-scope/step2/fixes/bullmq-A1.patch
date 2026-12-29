@@ -1,0 +1,345 @@
+diff --git a/src/classes/node-redis-client.ts b/src/classes/node-redis-client.ts
+index fd9d96f..c5d6026 100644
+--- a/src/classes/node-redis-client.ts
++++ b/src/classes/node-redis-client.ts
+@@ -197,6 +197,8 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+   private statusOverride: string | undefined;
+   private hasConnected = false;
+   private destroying = false;
++  private quitting = false;
++  private quitInterrupted = false;
+   private connectPromise: Promise<void> | undefined;
+   private connectionName: string | undefined;
+ 
+@@ -352,15 +354,20 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+   private clearEndedState(): void {
+     this.statusOverride = undefined;
+     this.destroying = false;
++    this.quitInterrupted = false;
+   }
+ 
+   disconnect(reconnect = false): void {
+     this.destroying = true;
++    this.quitInterrupted = this.quitInterrupted || this.quitting;
+     if (!reconnect) {
+       this.statusOverride = 'end';
+     }
+     try {
+-      if (this.raw.isOpen) {
++      // node-redis reports `isOpen: false` as soon as quit() is called, but the
++      // socket stays open until the server replies, so a pending quit() still
++      // has to be torn down.
++      if (this.raw.isOpen || this.quitting) {
+         // Use destroy() for immediate teardown. This interrupts any pending
+         // blocking commands (e.g. BZPOPMIN) without waiting for them to
+         // complete. The resulting "Disconnects client" rejections are handled
+@@ -402,10 +409,13 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+     this.destroying = true;
+     try {
+       if (this.raw.isOpen) {
++        this.quitting = true;
+         try {
+           await this.raw.quit();
+         } catch {
+           // Swallow errors from already-closing connections
++        } finally {
++          this.quitting = false;
+         }
+       }
+     } catch {
+@@ -490,7 +500,14 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+     try {
+       return await this.raw.evalSha(sha, { keys, arguments: argv });
+     } catch (err: any) {
+-      if (this.destroying && isConnectionClosedError(err)) {
++      // quit() promises that the commands sent before it complete. If it is cut
++      // short, reject them: a `null` reply would pass for a success (e.g. an
++      // `add` that Redis may never have run).
++      if (
++        this.destroying &&
++        !this.quitInterrupted &&
++        isConnectionClosedError(err)
++      ) {
+         return null;
+       }
+       if (isConnectionClosedError(err)) {
+@@ -501,7 +518,11 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+         try {
+           return await this.raw.eval(lua, { keys, arguments: argv });
+         } catch (evalErr: any) {
+-          if (this.destroying && isConnectionClosedError(evalErr)) {
++          if (
++            this.destroying &&
++            !this.quitInterrupted &&
++            isConnectionClosedError(evalErr)
++          ) {
+             return null;
+           }
+           if (isConnectionClosedError(evalErr)) {
+diff --git a/src/classes/redis-connection.ts b/src/classes/redis-connection.ts
+index 5ea777c..f04c3c0 100644
+--- a/src/classes/redis-connection.ts
++++ b/src/classes/redis-connection.ts
+@@ -44,6 +44,15 @@ const clusterClosingRefCount = Symbol('bullmqClusterClosingRefCount');
+ // while bounded enough that wedged workers recover within one or two ticks.
+ const DEFAULT_CLUSTER_RECONNECT_TIMEOUT_MS = 30_000;
+ 
++// How long `close()` waits for Redis to answer `QUIT` before dropping the
++// connection. The server replies to `QUIT` only after the commands sent before
++// it, so this is also the time those commands get to complete. Without a limit,
++// a server that stops answering while the TCP connection stays open (frozen
++// host, packets silently dropped) would keep `close()` pending forever. 5s
++// leaves room for a slow server and still fits in the usual 10s that process
++// managers wait before killing a process.
++const DEFAULT_QUIT_TIMEOUT_MS = 5_000;
++
+ interface RedisCapabilities {
+   canDoubleTimeout: boolean;
+   canBlockFor1Ms: boolean;
+@@ -209,6 +218,7 @@ export class RedisConnection extends EventEmitter {
+       skipVersionCheck?: boolean;
+       skipWaitingForReady?: boolean;
+       clusterReconnectTimeoutMs?: number;
++      quitTimeoutMs?: number;
+     },
+   ) {
+     super();
+@@ -794,7 +804,7 @@ export class RedisConnection extends EventEmitter {
+             // become an unhandled rejection after we close the connection.
+             this.initializing?.catch(() => {});
+           } else {
+-            await this._client.quit();
++            await this.quitOrDisconnect();
+           }
+           // As IORedis does not update this status properly, we do it ourselves.
+           this._client['status'] = 'end';
+@@ -817,6 +827,32 @@ export class RedisConnection extends EventEmitter {
+     }
+   }
+ 
++  /**
++   * Closes the client gracefully with `QUIT`, or drops the connection if Redis
++   * does not answer in time. Commands still waiting for a reply are then
++   * rejected by the client with a connection error.
++   */
++  private async quitOrDisconnect(): Promise<void> {
++    const client = this._client;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const timeout = new Promise<'timeout'>(resolve => {
++      timer = setTimeout(
++        () => resolve('timeout'),
++        this.extraOptions.quitTimeoutMs ?? DEFAULT_QUIT_TIMEOUT_MS,
++      );
++    });
++
++    try {
++      // `race` also handles the rejection of a `quit()` that loses it, which
++      // happens once the connection is dropped below.
++      if ((await Promise.race([client.quit(), timeout])) === 'timeout') {
++        client.disconnect();
++      }
++    } finally {
++      clearTimeout(timer);
++    }
++  }
++
+   private async getRedisVersionAndType(): Promise<{
+     version: string;
+     databaseType: DatabaseType;
+diff --git a/tests/adapter-conformance.test.ts b/tests/adapter-conformance.test.ts
+index 8af0359..409f824 100644
+--- a/tests/adapter-conformance.test.ts
++++ b/tests/adapter-conformance.test.ts
+@@ -12,8 +12,10 @@
+ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+ import { createClient } from 'redis';
+ import { createNodeRedisClient } from '../src/classes';
++import { ConnectionClosedError } from '../src/classes/errors/connection-closed-error';
+ import { IRedisClient } from '../src/interfaces';
+ import { Readable } from 'node:stream';
++import { createFreezableProxy } from './utils/freezable-proxy';
+ 
+ // ---------------------------------------------------------------------------
+ // Adapter factory – change this to test a different adapter
+@@ -21,8 +23,11 @@ import { Readable } from 'node:stream';
+ const redisHost = process.env.REDIS_HOST || 'localhost';
+ const redisPort = Number(process.env.REDIS_PORT) || 6379;
+ 
+-async function createTestClient(): Promise<IRedisClient> {
+-  const raw = createClient({ socket: { host: redisHost, port: redisPort } });
++async function createTestClient(
++  host = redisHost,
++  port = redisPort,
++): Promise<IRedisClient> {
++  const raw = createClient({ socket: { host, port } });
+   const adapter = createNodeRedisClient(raw);
+   await adapter.connect();
+   return adapter;
+@@ -92,6 +97,32 @@ describe('Adapter Conformance', () => {
+       expect(dup.status).toBe('end');
+     });
+ 
++    it('should settle a pending quit and reject its pending commands on disconnect', async () => {
++      const proxy = await createFreezableProxy(redisPort, redisHost);
++      try {
++        const frozen = await createTestClient('127.0.0.1', proxy.port);
++        frozen.defineCommand('frozenScript', {
++          numberOfKeys: 0,
++          lua: 'return 1',
++        });
++        expect(await frozen.runCommand('frozenScript', [])).toBe(1);
++
++        // Redis stops answering, but the connection stays open.
++        proxy.freeze();
++        const command = expect(
++          frozen.runCommand('frozenScript', []),
++        ).rejects.toThrow(ConnectionClosedError);
++        const quitting = frozen.quit();
++        frozen.disconnect();
++
++        await command;
++        await quitting;
++        expect(frozen.status).toBe('end');
++      } finally {
++        await proxy.close();
++      }
++    });
++
+     it('should emit "close" on disconnect', async () => {
+       const dup = client.duplicate();
+       await dup.connect();
+diff --git a/tests/connection.test.ts b/tests/connection.test.ts
+index 613dd90..25237fc 100644
+--- a/tests/connection.test.ts
++++ b/tests/connection.test.ts
+@@ -24,6 +24,7 @@ import {
+   RedisConnection,
+ } from '../src/classes';
+ import { randomUUID, removeAllQueueData } from '../src/utils';
++import { createFreezableProxy, FreezableProxy } from './utils/freezable-proxy';
+ import { MetricNames, TelemetryAttributes } from '../src/enums';
+ 
+ import * as sinon from 'sinon';
+@@ -1022,6 +1023,54 @@ describe('connection', () => {
+     expect(client.status).toEqual('end');
+   });
+ 
++  describe('when Redis stops answering while the connection stays open', () => {
++    let proxy: FreezableProxy;
++    let proxiedQueue: Queue;
++
++    beforeEach(async () => {
++      proxy = await createFreezableProxy(6379, redisHost);
++      proxiedQueue = new Queue(queueName, {
++        connection: {
++          host: '127.0.0.1',
++          port: proxy.port,
++          disconnectTimeout: 100,
++        },
++        prefix,
++      });
++      await proxiedQueue.waitUntilReady();
++    });
++
++    afterEach(async () => {
++      await proxy.close();
++    });
++
++    it('should close the queue and reject its pending commands', async () => {
++      const client = await getRedisClient(proxiedQueue);
++
++      proxy.freeze();
++      const adding = expect(proxiedQueue.add('test', {})).rejects.toThrow(
++        'Connection is closed.',
++      );
++
++      await proxiedQueue.close();
++
++      expect(client.status).toBe('end');
++      await adding;
++    }, 15000);
++
++    it('should wait for pending commands if Redis answers in time', async () => {
++      proxy.freeze();
++      const adding = proxiedQueue.add('test', {});
++      const closing = proxiedQueue.close();
++      setTimeout(() => proxy.resume(), 1000);
++
++      const job = await adding;
++      await closing;
++
++      expect(await queue.getJob(job.id!)).toBeDefined();
++    });
++  });
++
+   it('should recover from a connection loss', async () => {
+     let processor;
+ 
+diff --git a/tests/utils/freezable-proxy.ts b/tests/utils/freezable-proxy.ts
+new file mode 100644
+index 0000000..0447602
+--- /dev/null
++++ b/tests/utils/freezable-proxy.ts
+@@ -0,0 +1,62 @@
++import { AddressInfo, createConnection, createServer, Socket } from 'node:net';
++
++export interface FreezableProxy {
++  port: number;
++  /** Stops relaying data in both directions, keeping every socket open. */
++  freeze(): void;
++  /** Relays again, including the data received while frozen. */
++  resume(): void;
++  close(): Promise<void>;
++}
++
++/**
++ * TCP proxy that can stop answering while its connections stay open, like a
++ * server whose process or host is frozen, or whose packets are dropped.
++ */
++export async function createFreezableProxy(
++  targetPort: number,
++  targetHost: string,
++): Promise<FreezableProxy> {
++  const pairs: [Socket, Socket][] = [];
++  let frozen = false;
++
++  const relay = ([client, upstream]: [Socket, Socket]) => {
++    client.pipe(upstream);
++    upstream.pipe(client);
++  };
++
++  // `allowHalfOpen`: a frozen peer doesn't answer a FIN with its own.
++  const server = createServer({ allowHalfOpen: true }, client => {
++    const upstream = createConnection(targetPort, targetHost);
++    const pair: [Socket, Socket] = [client, upstream];
++    pairs.push(pair);
++    client.on('error', () => upstream.destroy());
++    upstream.on('error', () => client.destroy());
++    if (!frozen) {
++      relay(pair);
++    }
++  });
++  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++
++  return {
++    port: (server.address() as AddressInfo).port,
++    freeze() {
++      frozen = true;
++      for (const [client, upstream] of pairs) {
++        client.unpipe(upstream).pause();
++        upstream.unpipe(client).pause();
++      }
++    },
++    resume() {
++      frozen = false;
++      pairs.forEach(relay);
++    },
++    async close() {
++      const closed = new Promise<void>(resolve =>
++        server.close(() => resolve()),
++      );
++      pairs.flat().forEach(socket => socket.destroy());
++      await closed;
++    },
++  };
++}

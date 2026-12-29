@@ -1,0 +1,178 @@
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..7e8dfbb 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -468,6 +468,14 @@ except (ValueError, TypeError):
+ # tiny delta-stream frames make per-frame websocket compression CPU-bound, allow opting out (true/false)
+ UVICORN_WS_PER_MESSAGE_DEFLATE = os.getenv('UVICORN_WS_PER_MESSAGE_DEFLATE', 'True').lower() == 'true'
+ 
++# Seconds PostgreSQL or the Socket.IO Redis may be silent after a stop signal before the process
++# exits without waiting for open requests. The default stays below Docker's 10 second stop
++# timeout. 0 waits for as long as it takes.
++try:
++    SHUTDOWN_STALL_TIMEOUT = float(os.getenv('SHUTDOWN_STALL_TIMEOUT') or 8)
++except ValueError:
++    SHUTDOWN_STALL_TIMEOUT = 8
++
+ # Websocket support
+ 
+ ENABLE_WEBSOCKET_SUPPORT = os.getenv('ENABLE_WEBSOCKET_SUPPORT', 'True').lower() == 'true'
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..bcf79f7 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import start_shutdown_watchdog
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -432,6 +433,7 @@ async def lifespan(app: FastAPI):
+ 
+     app.state.instance_id = INSTANCE_ID
+     start_logger()
++    start_shutdown_watchdog()
+ 
+     if RESET_CONFIG_ON_START:
+         await async_reset_config()
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..055c2cf
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,133 @@
++"""Let the process stop when PostgreSQL or the Socket.IO Redis no longer answers.
++
++Uvicorn waits for open requests without a limit, and then for the lifespan cleanup. If a
++server freezes while its connections stay open, a call to it never returns, so neither wait
++ends. Cancelling the tasks does not help: psycopg reacts by waiting for the server again.
++
++After a stop signal, a thread therefore checks these servers, and ends the process once one
++has been silent for SHUTDOWN_STALL_TIMEOUT. As long as they answer, requests get all the time
++they need. It is a thread because the event loop may itself be stuck in a call.
++"""
++
++import logging
++import os
++import signal
++import threading
++import time
++from collections.abc import Callable
++from queue import SimpleQueue
++
++from open_webui.env import (
++    SHUTDOWN_STALL_TIMEOUT,
++    WEBSOCKET_MANAGER,
++    WEBSOCKET_REDIS_CLUSTER,
++    WEBSOCKET_REDIS_OPTIONS,
++    WEBSOCKET_REDIS_URL,
++    WEBSOCKET_SENTINEL_HOSTS,
++    WEBSOCKET_SENTINEL_PORT,
++)
++from open_webui.internal.db import SQLALCHEMY_DATABASE_URL, _is_postgres_url, enable_iam_token_auth
++from open_webui.utils.redis import get_redis_connection, get_sentinels_from_env
++from sqlalchemy import create_engine, text
++from sqlalchemy.pool import NullPool
++
++log = logging.getLogger(__name__)
++
++STOP_SIGNALS = [getattr(signal, name) for name in ('SIGINT', 'SIGTERM', 'SIGBREAK') if hasattr(signal, name)]
++PROBE_INTERVAL = 1
++
++
++def _get_probes() -> dict[str, Callable[[], None]]:
++    """Return a check for each server whose calls can wait forever."""
++    probes = {}
++
++    if _is_postgres_url(SQLALCHEMY_DATABASE_URL):
++        # Not the app's pool: it may be exhausted, or hand out a connection that is already stuck.
++        engine = create_engine(SQLALCHEMY_DATABASE_URL, poolclass=NullPool)
++        enable_iam_token_auth(engine)
++
++        def probe_database():
++            with engine.connect() as connection:
++                connection.execute(text('SELECT 1'))
++
++        probes['PostgreSQL'] = probe_database
++
++    # Other Redis clients use redis-py's default socket timeout, so their calls fail on their own.
++    if WEBSOCKET_MANAGER == 'redis' and not WEBSOCKET_REDIS_OPTIONS.get('socket_timeout'):
++
++        def probe_redis():
++            get_redis_connection(
++                redis_url=WEBSOCKET_REDIS_URL,
++                redis_sentinels=get_sentinels_from_env(WEBSOCKET_SENTINEL_HOSTS, WEBSOCKET_SENTINEL_PORT),
++                redis_cluster=WEBSOCKET_REDIS_CLUSTER,
++            ).ping()
++
++        probes['Redis'] = probe_redis
++
++    return probes
++
++
++def _poll(name: str, probe: Callable[[], None], last_answer: dict[str, float]) -> None:
++    while True:
++        # Wait first, so that a normal shutdown is over before it opens a connection.
++        time.sleep(PROBE_INTERVAL)
++        started_at = time.monotonic()
++        try:
++            probe()
++        except Exception:
++            # A refusal is an answer too: calls then fail instead of hanging.
++            # An error that took a while is a timeout.
++            if time.monotonic() - started_at > 1:
++                continue
++        last_answer[name] = time.monotonic()
++
++
++def _watch(stop_requested: SimpleQueue, probes: dict[str, Callable[[], None]]) -> None:
++    stop_requested.get()
++
++    last_answer = dict.fromkeys(probes, time.monotonic())
++    for name, probe in probes.items():
++        threading.Thread(target=_poll, args=(name, probe, last_answer), daemon=True).start()
++
++    while True:
++        time.sleep(0.5)
++        for name, answered_at in last_answer.items():
++            if time.monotonic() - answered_at >= SHUTDOWN_STALL_TIMEOUT:
++                log.error(
++                    '%s has not answered for %g seconds during shutdown. Exiting without waiting for open requests.',
++                    name,
++                    SHUTDOWN_STALL_TIMEOUT,
++                )
++                # sys.exit() would wait for the threads and tasks that are stuck.
++                os._exit(1)
++
++
++def start_shutdown_watchdog() -> None:
++    """Watch for stop signals. Call from the lifespan, once the server has set its signal handlers."""
++    if SHUTDOWN_STALL_TIMEOUT <= 0 or threading.current_thread() is not threading.main_thread():
++        return
++    if not callable(signal.getsignal(signal.SIGTERM)):
++        return  # No server handles the signal, so it ends the process right away.
++
++    probes = _get_probes()
++    if not probes:
++        return
++
++    # Unlike threading.Event, SimpleQueue.put() is safe to call from a signal handler.
++    stop_requested = SimpleQueue()
++
++    def watch_signal(signum):
++        handler = signal.getsignal(signum)
++        if not callable(handler):
++            return
++
++        def handle_signal(signum, frame):
++            stop_requested.put(signum)
++            handler(signum, frame)
++
++        signal.signal(signum, handle_signal)
++
++    for signum in STOP_SIGNALS:
++        watch_signal(signum)
++
++    threading.Thread(target=_watch, args=(stop_requested, probes), name='shutdown-watchdog', daemon=True).start()

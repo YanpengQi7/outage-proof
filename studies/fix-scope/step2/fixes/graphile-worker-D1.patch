@@ -1,0 +1,1108 @@
+diff --git a/.changeset/exit-when-db-unresponsive.md b/.changeset/exit-when-db-unresponsive.md
+new file mode 100644
+index 0000000..a5ef0aa
+--- /dev/null
++++ b/.changeset/exit-when-db-unresponsive.md
+@@ -0,0 +1,9 @@
++---
++"graphile-worker": patch
++---
++
++Fix bug where a worker with nothing to do would not exit after `SIGTERM` (and
++`runner.stop()` would not resolve) if PostgreSQL had stopped answering without
++closing its connections. Worker now waits at most 5 seconds for queries that no
++job depends on; forceful shutdown also limits how long it waits for the final
++writes.
+diff --git a/__tests__/shutdown.unresponsiveDatabase.test.ts b/__tests__/shutdown.unresponsiveDatabase.test.ts
+new file mode 100644
+index 0000000..d5e7a9b
+--- /dev/null
++++ b/__tests__/shutdown.unresponsiveDatabase.test.ts
+@@ -0,0 +1,278 @@
++import { EventEmitter } from "events";
++import type { Socket } from "net";
++import pg from "pg";
++
++import deferred from "../src/deferred.ts";
++import { makeWithPgClientFromPool } from "../src/helpers.ts";
++import { run, runTaskList, runTaskListOnce } from "../src/index.ts";
++import type { RunnerOptions, WorkerSharedOptions } from "../src/interfaces.ts";
++import {
++  makeAbortableWithPgClient,
++  makeEnhancedWithPgClient,
++  processSharedOptions,
++} from "../src/lib.ts";
++import { getTaskDetails } from "../src/taskIdentifiers.ts";
++import {
++  databaseDetails,
++  ESCAPED_GRAPHILE_WORKER_SCHEMA,
++  jobCount,
++  reset,
++  sleep,
++  sleepUntil,
++  withPgClient,
++  withPgPool,
++} from "./helpers.ts";
++
++const options: WorkerSharedOptions = {};
++
++/** We should give up after 5 seconds; leave some leeway for slow CI. */
++const REASONABLE_TIME = 8000;
++
++/**
++ * Calls `callback` with a pool whose connections can be made to stop receiving
++ * answers whilst staying open, as if PostgreSQL had frozen.
++ */
++async function withFreezablePgPool<T>(
++  callback: (
++    pgPool: pg.Pool,
++    freezer: { freeze(): void; unfreeze(): void },
++  ) => Promise<T>,
++): Promise<T> {
++  const pgPool = new pg.Pool({
++    connectionString: databaseDetails!.TEST_CONNECTION_STRING,
++  });
++  const sockets: Socket[] = [];
++  let frozen = false;
++  pgPool.on("error", () => {});
++  pgPool.on("connect", (client) => {
++    client.on("error", () => {});
++    const socket: Socket = (client as any).connection.stream;
++    sockets.push(socket);
++    if (frozen) {
++      socket.pause();
++    }
++  });
++  try {
++    return await callback(pgPool, {
++      freeze() {
++        frozen = true;
++        sockets.forEach((socket) => socket.pause());
++      },
++      unfreeze() {
++        frozen = false;
++        sockets.forEach((socket) => socket.resume());
++      },
++    });
++  } finally {
++    // NOTE: this only resolves if all clients were released
++    await pgPool.end();
++    // These won't close by themselves if they're still paused
++    sockets.forEach((socket) => socket.destroy());
++  }
++}
++
++async function timed(promise: PromiseLike<unknown>) {
++  const start = Date.now();
++  await promise;
++  return Date.now() - start;
++}
++
++test("runner with nothing to do stops", () =>
++  withPgPool(async (pgPool) => {
++    await reset(pgPool, options);
++
++    const stopRunner = (
++      runnerOptions: RunnerOptions,
++      /** Freeze upon this event (if set), otherwise whilst idle */
++      freezeOn?: string,
++    ) =>
++      withFreezablePgPool(async (pgPool, { freeze }) => {
++        const events = new EventEmitter();
++        const listening = deferred();
++        events.once("pool:listen:success", () => listening.resolve());
++        if (freezeOn) {
++          events.once(freezeOn, freeze);
++        }
++        const runner = await run({
++          taskList: { job1: () => {} },
++          noHandleSignals: true,
++          ...runnerOptions,
++          events,
++          pgPool,
++        });
++        await listening;
++        await sleep(200);
++        freeze();
++        // Long enough for polling to be waiting for an answer, if applicable
++        await sleep(200);
++        return timed(runner.stop());
++      });
++
++    const promises = {
++      idle: stopRunner({ pollInterval: 60_000 }),
++      polling: stopRunner({ pollInterval: 50 }),
++      localQueue: stopRunner({
++        preset: { worker: { localQueue: { size: 5 }, pollInterval: 50 } },
++      }),
++      firstQuery: stopRunner({ concurrency: 3 }, "worker:getJob:start"),
++      resetLocked: stopRunner(
++        {
++          pollInterval: 60_000,
++          minResetLockedInterval: 1,
++          maxResetLockedInterval: 50,
++        },
++        "resetLocked:started",
++      ),
++      cron: stopRunner({ crontab: "0 0 1 1 * job1" }, "cron:starting"),
++    };
++    for (const [name, promise] of Object.entries(promises)) {
++      const duration = await promise;
++      // Include the name for the benefit of the error message
++      expect({ name, inTime: duration < REASONABLE_TIME }).toEqual({
++        name,
++        inTime: true,
++      });
++    }
++  }));
++
++test("graceful shutdown keeps waiting for the result of a job to be written", () =>
++  withFreezablePgPool(async (pgPool, { freeze, unfreeze }) => {
++    await reset(pgPool, options);
++    await pgPool.query(
++      `select ${ESCAPED_GRAPHILE_WORKER_SCHEMA}.add_job('job1', '{}')`,
++    );
++    const jobStarted = deferred();
++    const finishJob = deferred();
++    const workerPool = runTaskList(
++      { ...options, noHandleSignals: true },
++      {
++        job1: () => {
++          jobStarted.resolve();
++          return finishJob;
++        },
++      },
++      pgPool,
++    );
++    await jobStarted;
++    freeze();
++    finishJob.resolve();
++    let finished = false;
++    const shutdown = Promise.resolve(workerPool.gracefulShutdown()).then(() => {
++      finished = true;
++    });
++    await sleep(5500);
++    expect(finished).toEqual(false);
++    unfreeze();
++    await shutdown;
++    await withPgClient(async (client) => {
++      expect(await jobCount(client)).toEqual(0);
++    });
++  }));
++
++test("forceful shutdown doesn't wait for running jobs to be failed", () =>
++  withFreezablePgPool(async (pgPool, { freeze, unfreeze }) => {
++    await reset(pgPool, options);
++    await pgPool.query(
++      `select ${ESCAPED_GRAPHILE_WORKER_SCHEMA}.add_job('job1', '{}')`,
++    );
++    const jobStarted = deferred();
++    const finishJob = deferred();
++    const workerPool = runTaskList(
++      { ...options, noHandleSignals: true },
++      {
++        job1: () => {
++          jobStarted.resolve();
++          return finishJob;
++        },
++      },
++      pgPool,
++    );
++    const poolResult = workerPool.promise.then(
++      () => null,
++      (e) => e,
++    );
++    await jobStarted;
++    freeze();
++    const start = Date.now();
++    await expect(
++      Promise.resolve(workerPool.forcefulShutdown("test")),
++    ).rejects.toThrow("PostgreSQL did not answer");
++    // Up to 5 seconds to deactivate, and then up to 5 seconds to fail the job
++    expect(Date.now() - start).toBeLessThan(5000 + REASONABLE_TIME);
++    expect(await poolResult).toBeInstanceOf(Error);
++    finishJob.resolve();
++    unfreeze();
++  }));
++
++test("runTaskListOnce can be shut down before it has started", () =>
++  withPgClient(async (client) => {
++    await reset(client, options);
++    const events = new EventEmitter();
++    let getJobCalls = 0;
++    events.on("worker:getJob:start", () => {
++      getJobCalls++;
++    });
++    const workerPool = runTaskListOnce(
++      { ...options, events, noHandleSignals: true },
++      { job1: () => {} },
++      client,
++    );
++    // It is waiting for the "reset locked at" query at this point
++    await workerPool.gracefulShutdown();
++    await workerPool.promise;
++    await client.query("select 1");
++    await sleep(50);
++    expect(getJobCalls).toEqual(0);
++  }));
++
++test("failure to fetch the task identifiers isn't cached", () =>
++  withPgClient(async (client) => {
++    await reset(client, options);
++    const compiledSharedOptions = processSharedOptions({});
++    let fail = true;
++    const withPgClient = makeEnhancedWithPgClient(async (callback) => {
++      if (fail) {
++        throw new Error("Gave up");
++      }
++      return callback(client);
++    });
++    const tasks = { job1: () => {} };
++    const attempt = async () =>
++      getTaskDetails(compiledSharedOptions, withPgClient, tasks);
++    await expect(attempt()).rejects.toThrow("Gave up");
++    fail = false;
++    expect((await attempt()).taskIds).toHaveLength(1);
++  }));
++
++test("abortable withPgClient stops retrying once aborted", async () => {
++  const controller = new AbortController();
++  let attempts = 0;
++  const { withRetries } = makeAbortableWithPgClient(async () => {
++    attempts++;
++    // Waits at least 1.5 seconds before retrying this
++    throw Object.assign(new Error("Refused"), { code: "ECONNREFUSED" });
++  }, controller.signal);
++  const promise = withRetries(async () => {});
++  setTimeout(() => controller.abort(new Error("Gave up")), 50);
++  const start = Date.now();
++  await expect(promise).rejects.toThrow("Gave up");
++  expect(Date.now() - start).toBeLessThan(1000);
++  expect(attempts).toEqual(1);
++});
++
++test("abortable withPgClient doesn't use a connection it gets too late", () =>
++  withPgPool(async (pgPool) => {
++    const controller = new AbortController();
++    const withPgClient = makeAbortableWithPgClient(
++      makeWithPgClientFromPool(pgPool),
++      controller.signal,
++    );
++    let called = false;
++    const promise = withPgClient(async () => {
++      called = true;
++    });
++    controller.abort(new Error("Gave up"));
++    await expect(promise).rejects.toThrow("Gave up");
++    await sleepUntil(() => pgPool.idleCount === 1);
++    expect(called).toEqual(false);
++  }));
+diff --git a/src/cron.ts b/src/cron.ts
+index 6b8f528..6786500 100644
+--- a/src/cron.ts
++++ b/src/cron.ts
+@@ -4,6 +4,7 @@ import type { Pool } from "pg";
+ import { parseCrontab } from "./crontab.ts";
+ import defer from "./deferred.ts";
+ import { getCronItemsInternal } from "./getCronItems.ts";
++import { makeWithPgClientFromPool } from "./helpers.ts";
+ import type {
+   Cron,
+   CronJob,
+@@ -13,6 +14,7 @@ import type {
+   ParsedCronItem,
+   RunnerOptions,
+   TimestampDigest,
++  WithPgClient,
+   WorkerEvents,
+ } from "./interfaces.ts";
+ import { $$isParsed } from "./interfaces.ts";
+@@ -22,7 +24,13 @@ import type {
+   Releasers,
+   RetryOptions,
+ } from "./lib.ts";
+-import { calculateDelay, coerceError, safeEmit, sleep } from "./lib.ts";
++import {
++  calculateDelay,
++  coerceError,
++  makeAbortableWithPgClient,
++  safeEmit,
++  SHUTDOWN_DATABASE_TIMEOUT,
++} from "./lib.ts";
+ 
+ interface CronRequirements {
+   pgPool: Pool;
+@@ -120,7 +128,7 @@ function makeJobForItem(
+  * automatically.
+  */
+ async function scheduleCronJobs(
+-  pgPool: Pool,
++  withPgClient: WithPgClient,
+   escapedWorkerSchema: string,
+   jobsAndIdentifiers: JobAndCronIdentifier[],
+   ts: string,
+@@ -132,7 +140,7 @@ async function scheduleCronJobs(
+ 
+   // Note that `identifier` is guaranteed to be unique for every record
+   // in `specs`.
+-  await pgPool.query({
++  const query = {
+     text: `
+       with specs as (
+         select
+@@ -184,7 +192,8 @@ async function scheduleCronJobs(
+     name: !preparedStatements
+       ? undefined
+       : `cron${useNodeTime ? "N" : ""}/${workerSchema}`,
+-  });
++  };
++  await withPgClient((client) => client.query(query));
+ }
+ 
+ /**
+@@ -193,7 +202,7 @@ async function scheduleCronJobs(
+  */
+ async function registerAndBackfillItems(details: {
+   ctx: CompiledSharedOptions;
+-  pgPool: Pool;
++  withPgClient: WithPgClient;
+   events: WorkerEvents;
+   cron: Cron;
+   workerSchema: string;
+@@ -205,7 +214,7 @@ async function registerAndBackfillItems(details: {
+ }) {
+   const {
+     ctx,
+-    pgPool,
++    withPgClient,
+     cron,
+     workerSchema,
+     preparedStatements,
+@@ -215,8 +224,10 @@ async function registerAndBackfillItems(details: {
+     useNodeTime,
+   } = details;
+   // First, scan the DB to get our starting point.
+-  const { rows } = await pgPool.query<KnownCrontab>(
+-    `SELECT * FROM ${escapedWorkerSchema}._private_known_crontabs as known_crontabs`,
++  const { rows } = await withPgClient((client) =>
++    client.query<KnownCrontab>(
++      `SELECT * FROM ${escapedWorkerSchema}._private_known_crontabs as known_crontabs`,
++    ),
+   );
+ 
+   const { backfillItemsAndDates, unknownIdentifiers } =
+@@ -224,14 +235,16 @@ async function registerAndBackfillItems(details: {
+ 
+   if (unknownIdentifiers.length) {
+     // They're known now.
+-    await pgPool.query(
+-      `
++    await withPgClient((client) =>
++      client.query(
++        `
+       INSERT INTO ${escapedWorkerSchema}._private_known_crontabs AS known_crontabs (identifier, known_since)
+       SELECT identifier, $2::timestamptz
+       FROM unnest($1::text[]) AS unnest (identifier)
+       ON CONFLICT DO NOTHING
+       `,
+-      [unknownIdentifiers, startTime.toISOString()],
++        [unknownIdentifiers, startTime.toISOString()],
++      ),
+     );
+   }
+ 
+@@ -296,7 +309,7 @@ async function registerAndBackfillItems(details: {
+           timestamp: ts,
+         });
+         await scheduleCronJobs(
+-          pgPool,
++          withPgClient,
+           escapedWorkerSchema,
+           itemsToBackfill,
+           ts,
+@@ -342,11 +355,32 @@ export const runCron = (
+     },
+   } = compiledSharedOptions;
+ 
++  // Aborted when we've waited long enough during shutdown for a query
++  const abandonController = new AbortController();
++  let abandonTimer: NodeJS.Timeout | undefined;
++  const abortableWithPgClient = makeAbortableWithPgClient(
++    makeWithPgClientFromPool(pgPool),
++    abandonController.signal,
++  );
++  const withPgClient: WithPgClient = async (callback) => {
++    try {
++      return await abortableWithPgClient(callback);
++    } finally {
++      if (!abandonController.signal.aborted) {
++        // The limit is per query: a long backfill is fine so long as we're
++        // getting answers
++        abandonTimer?.refresh();
++      }
++    }
++  };
++
+   const promise = defer();
++  /** Set when we're waiting for the next loop, or to restart after an error */
+   let timeout: NodeJS.Timeout | null = null;
+ 
+   let stopCalled = false;
+   function stop(e?: Error) {
++    clearTimeout(abandonTimer);
+     if (timeout) {
+       clearTimeout(timeout);
+       timeout = null;
+@@ -367,13 +401,23 @@ export const runCron = (
+ 
+   let attempts = 0;
+   function restartCronAfterDelay(error: Error) {
++    if (!cron._active) {
++      logger.error(
++        `Cron hit an error, but we're shutting down so won't restart: ${error}`,
++        { error },
++      );
++      return stop();
++    }
+     ++attempts;
+     const delay = calculateDelay(attempts - 1, CRON_RETRY);
+     logger.error(
+       `Cron hit an error; restarting in ${delay}ms (attempt ${attempts}): ${error}`,
+       { error, attempts },
+     );
+-    sleep(delay).then(cronMain).catch(restartCronAfterDelay);
++    timeout = setTimeout(() => {
++      timeout = null;
++      cronMain().catch(restartCronAfterDelay);
++    }, delay);
+   }
+ 
+   async function cronMain() {
+@@ -389,7 +433,7 @@ export const runCron = (
+     // work due to known_crontabs.last_execution having been updated.
+     await registerAndBackfillItems({
+       ctx,
+-      pgPool,
++      withPgClient,
+       events,
+       cron,
+       workerSchema,
+@@ -512,7 +556,7 @@ export const runCron = (
+             jobsAndIdentifiers,
+           });
+           await scheduleCronJobs(
+-            pgPool,
++            withPgClient,
+             escapedWorkerSchema,
+             jobsAndIdentifiers,
+             ts,
+@@ -555,8 +599,17 @@ export const runCron = (
+       if (cron._active) {
+         cron._active = false;
+         if (timeout) {
+-          // Next loop is queued; lets cancel it early
++          // Next loop (or restart) is queued; lets cancel it early
+           stop();
++        } else {
++          // We're waiting for the database; we'll stop once it answers
++          abandonTimer = setTimeout(() => {
++            abandonController.abort(
++              new Error(
++                `PostgreSQL did not answer within ${SHUTDOWN_DATABASE_TIMEOUT}ms of shutdown starting`,
++              ),
++            );
++          }, SHUTDOWN_DATABASE_TIMEOUT);
+         }
+       }
+       return promise;
+diff --git a/src/helpers.ts b/src/helpers.ts
+index ca26d10..c363dc2 100644
+--- a/src/helpers.ts
++++ b/src/helpers.ts
+@@ -271,15 +271,33 @@ export function makeJobHelpers(
+   return helpers;
+ }
+ 
++/**
++ * If `signal` aborts before the callback has finished then the connection is
++ * closed, which makes any query that is waiting on it fail.
++ */
+ export function makeWithPgClientFromPool(pgPool: Pool) {
+   return async function withPgClientFromPool<T>(
+     callback: (pgClient: PoolClient) => Promise<T>,
++    signal?: AbortSignal,
+   ) {
+     const client = await pgPool.connect();
++    let released = false;
++    const release = (err?: Error) => {
++      if (!released) {
++        released = true;
++        // Passing an error has the pool close the connection
++        client.release(err);
++      }
++    };
++    const onAbort = () => release(signal!.reason);
+     try {
++      // We may have been waiting for this connection for a long time
++      signal?.throwIfAborted();
++      signal?.addEventListener("abort", onAbort);
+       return await callback(client);
+     } finally {
+-      await client.release();
++      signal?.removeEventListener("abort", onAbort);
++      release();
+     }
+   };
+ }
+diff --git a/src/interfaces.ts b/src/interfaces.ts
+index 3e382d1..16037f5 100644
+--- a/src/interfaces.ts
++++ b/src/interfaces.ts
+@@ -547,6 +547,13 @@ export interface WorkerPool {
+   _workers: Worker[];
+   /** @internal */
+   _withPgClient: WithPgClient;
++  /**
++   * Stops waiting for PostgreSQL shortly after the pool starts shutting down.
++   * Only for queries that no job depends on the outcome of.
++   *
++   * @internal
++   */
++  _abandonableWithPgClient: EnhancedWithPgClient;
+   /** @internal */
+   _start: (() => void) | null;
+   /**
+diff --git a/src/lib.ts b/src/lib.ts
+index 26397cf..d322b2e 100644
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -38,6 +38,15 @@ import { migrate } from "./migrate.ts";
+ import { WorkerPreset } from "./preset.ts";
+ import { version } from "./version.ts";
+ 
++/**
++ * How long (in milliseconds) a shutdown waits for PostgreSQL to answer.
++ *
++ * PostgreSQL can stop answering whilst its connections stay open (e.g. the
++ * host hangs, or the network silently drops packets). Nothing fails in that
++ * situation, so without a limit we'd wait forever.
++ */
++export const SHUTDOWN_DATABASE_TIMEOUT = 5000;
++
+ const MAX_MIGRATION_NUMBER = Object.keys(migrations).reduce(
+   (memo, migrationFile) => {
+     const migrationNumber = parseInt(migrationFile.slice(0, 6), 10);
+@@ -370,6 +379,11 @@ function makeNewPool(
+   poolOptions: PoolConfig,
+ ) {
+   const pgPool = new pg.Pool(poolOptions);
++  pgPool.on("remove", (client) => {
++    // The connection is being closed, which involves waiting for PostgreSQL to
++    // close its end. That may never happen, so don't keep the process alive.
++    (client as PoolClient & { unref?(): void }).unref?.();
++  });
+   releasers.push(() => {
+     pgPool.end();
+   });
+@@ -639,6 +653,8 @@ const MAX_RETRIES = 100;
+ 
+ export function makeEnhancedWithPgClient(
+   withPgClient: WithPgClient | EnhancedWithPgClient,
++  /** Stop retrying once this aborts */
++  signal?: AbortSignal,
+ ): EnhancedWithPgClient {
+   if (
+     "withRetries" in withPgClient &&
+@@ -655,7 +671,7 @@ export function makeEnhancedWithPgClient(
+       } catch (rawE) {
+         const e = coerceError(rawE);
+         const retryable = getRetryOptionsForError(e);
+-        if (retryable) {
++        if (retryable && !signal?.aborted) {
+           lastError = e;
+           const delay = calculateDelay(attempts, {
+             maxAttempts: MAX_RETRIES,
+@@ -664,7 +680,7 @@ export function makeEnhancedWithPgClient(
+             multiplier: 1.5,
+           });
+           // Try again in backoffMS
+-          await sleep(delay);
++          await sleep(delay, signal);
+         } else {
+           throw e;
+         }
+@@ -676,8 +692,66 @@ export function makeEnhancedWithPgClient(
+   return enhancedWithPgClient;
+ }
+ 
+-export const sleep = (ms: number) =>
+-  new Promise<void>((resolve) => setTimeout(resolve, ms));
++/**
++ * Returns a version of `withPgClient` that stops waiting for PostgreSQL once
++ * `signal` aborts; pending (and future) calls reject with the signal's reason.
++ *
++ * PostgreSQL may still go on to execute a query that we stopped waiting for, so
++ * only use this where that is acceptable.
++ */
++export function makeAbortableWithPgClient(
++  withPgClient: WithPgClient,
++  signal: AbortSignal,
++): EnhancedWithPgClient {
++  // Only a `withPgClient` that owns its connections (i.e. one that takes them
++  // from a pool) makes use of `signal`, others don't accept it.
++  const inner: <T>(
++    callback: (pgClient: PoolClient) => Promise<T>,
++    signal: AbortSignal,
++  ) => Promise<T> = withPgClient;
++  return makeEnhancedWithPgClient(
++    (callback) =>
++      new Promise((resolve, reject) => {
++        if (signal.aborted) {
++          reject(signal.reason);
++          return;
++        }
++        // NOTE: don't use `Promise.race` with one long-lived promise here, that
++        // would leak memory on every call.
++        const onAbort = () => reject(signal.reason);
++        signal.addEventListener("abort", onAbort);
++        inner(callback, signal)
++          .then(resolve, reject)
++          .finally(() => signal.removeEventListener("abort", onAbort));
++      }),
++    signal,
++  );
++}
++
++/** Resolves after `ms` milliseconds, or as soon as `signal` aborts. */
++export const sleep = (ms: number, signal?: AbortSignal) =>
++  new Promise<void>((resolve) => {
++    const done = () => {
++      clearTimeout(timer);
++      signal?.removeEventListener("abort", done);
++      resolve();
++    };
++    const timer = setTimeout(done, ms);
++    signal?.addEventListener("abort", done);
++  });
++
++/**
++ * Returns a promise that rejects after `ms` milliseconds, for use with
++ * `Promise.race`. Neither keeps the process alive nor causes an unhandled
++ * rejection if it turns out not to be needed.
++ */
++export function rejectAfter(ms: number, message: string): Promise<never> {
++  const promise = new Promise<never>((_resolve, reject) => {
++    setTimeout(() => reject(new Error(message)), ms).unref();
++  });
++  promise.catch(() => {});
++  return promise;
++}
+ 
+ export function coerceError(
+   err: unknown,
+diff --git a/src/localQueue.ts b/src/localQueue.ts
+index a21ee6f..77b880f 100644
+--- a/src/localQueue.ts
++++ b/src/localQueue.ts
+@@ -622,7 +622,7 @@ export class LocalQueue {
+       // The ONLY await in this function.
+       const jobs = await batchGetJobs(
+         this.ctx,
+-        this.withPgClient,
++        this.workerPool._abandonableWithPgClient,
+         this.tasks,
+         this.workerPool.id,
+         null, // `flagsToSkip` is not set, see `LocalQueue.getJob`
+@@ -649,9 +649,13 @@ export class LocalQueue {
+       // being in that mode guarantees the workerQueue is empty.
+       this.receivedJobs(jobs);
+     } catch (e) {
+-      // Error happened; rely on poll interval.
++      // Error happened; rely on poll interval (unless we're shutting down).
+       this.ctx.logger.error(
+-        `Error occurred fetching jobs; will try again on next poll interval. Error: ${e}`,
++        `Error occurred fetching jobs; ${
++          this.mode === "RELEASED"
++            ? "we're shutting down so won't try again"
++            : "will try again on next poll interval"
++        }. Error: ${e}`,
+         { error: e },
+       );
+     } finally {
+@@ -803,7 +807,7 @@ export class LocalQueue {
+       // PERF: we could actually batch for similar flags, I guess.
+       const jobsPromise = batchGetJobs(
+         this.ctx,
+-        this.withPgClient,
++        this.workerPool._abandonableWithPgClient,
+         this.tasks,
+         this.workerPool.id,
+         flagsToSkip,
+diff --git a/src/main.ts b/src/main.ts
+index 54a3a84..086afdc 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -1,6 +1,6 @@
+ import * as assert from "assert";
+ import { randomBytes } from "crypto";
+-import { EventEmitter } from "events";
++import { EventEmitter, setMaxListeners } from "events";
+ import type { Notification, Pool, PoolClient } from "pg";
+ import { inspect } from "util";
+ 
+@@ -28,9 +28,12 @@ import {
+   calculateDelay,
+   coerceError,
+   getRetryOptionsForError,
++  makeAbortableWithPgClient,
+   makeEnhancedWithPgClient,
+   processSharedOptions,
++  rejectAfter,
+   safeEmit,
++  SHUTDOWN_DATABASE_TIMEOUT,
+   sleep,
+   tryParseJson,
+ } from "./lib.ts";
+@@ -185,6 +188,8 @@ function _reallyRegisterSignalHandlers(logger: Logger) {
+         clearTimeout(switchTimeout);
+         process.removeListener(signal, gracefulHandler);
+         if (!_shuttingDownForcefully) {
++          // If this took more than 5 seconds we've already switched handlers
++          process.removeListener(signal, forcefulHandler);
+           logger.info(
+             `Global graceful shutdown complete; killing self via ${signal}`,
+           );
+@@ -327,7 +332,7 @@ export function runTaskListInternal(
+   const resetLocked = () => {
+     resetLockedAtPromise = resetLockedAt(
+       compiledSharedOptions,
+-      withPgClient,
++      workerPool._abandonableWithPgClient,
+     ).then(
+       () => {
+         resetLockedAtPromise = undefined;
+@@ -390,7 +395,7 @@ export function runTaskListInternal(
+   const listenForChanges = (
+     err: Error | undefined,
+     maybeClient: PoolClient | undefined,
+-    releaseClient: () => void,
++    releaseClient: (err?: Error) => void,
+   ) => {
+     if (!workerPool._active) {
+       // We were released, release this new client and abort
+@@ -516,14 +521,21 @@ export function runTaskListInternal(
+       client.removeListener("error", onErrorReleaseClientAndTryAgain);
+       safeEmit(ctx, "pool:listen:release", { ctx, workerPool, client });
+       try {
+-        await client.query(
+-          'UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";',
+-        );
++        await Promise.race([
++          client.query('UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";'),
++          rejectAfter(
++            SHUTDOWN_DATABASE_TIMEOUT,
++            `PostgreSQL did not answer within ${SHUTDOWN_DATABASE_TIMEOUT}ms`,
++          ),
++        ]);
+       } catch (error) {
+         /* ignore errors */
+         logger.error(`Error occurred attempting to UNLISTEN: ${error}`, {
+           error,
+         });
++        // This connection might still be listening, or might not be working at
++        // all; have the pool close it rather than reuse it.
++        return releaseClient(coerceError(error));
+       }
+       return releaseClient();
+     }
+@@ -633,6 +645,15 @@ export function _runTaskList(
+   const _finErrors: Error[] = [];
+   const _finPromise = defer();
+ 
++  /**
++   * Aborted when we've waited long enough during shutdown for the answers to
++   * queries that no job depends on, see `workerPool._abandonableWithPgClient`.
++   */
++  const abandonController = new AbortController();
++  // Each worker may have a query in flight
++  setMaxListeners(0, abandonController.signal);
++  let abandonTimer: NodeJS.Timeout | undefined;
++
+   let deactivatePromise: Promise<void> | null = null;
+ 
+   function deactivate() {
+@@ -640,20 +661,33 @@ export function _runTaskList(
+       assert.equal(workerPool._active, true);
+       workerPool._active = false;
+ 
++      abandonTimer = setTimeout(() => {
++        abandonController.abort(
++          new Error(
++            `PostgreSQL did not answer within ${SHUTDOWN_DATABASE_TIMEOUT}ms of shutdown starting`,
++          ),
++        );
++      }, SHUTDOWN_DATABASE_TIMEOUT);
++
+       deactivatePromise = (async () => {
+         const errors: Error[] = [];
+-        try {
+-          await localQueue?.release();
+-        } catch (rawE) {
++        // Run these at the same time so that neither delays the other should
++        // the database be slow to answer.
++        const [localQueueResult, onDeactivateResult] = await Promise.allSettled(
++          [
++            (async () => localQueue?.release())(),
++            (async () => onDeactivate?.())(),
++          ],
++        );
++        if (localQueueResult.status === "rejected") {
++          const rawE = localQueueResult.reason;
+           const e = coerceError(rawE);
+           errors.push(e);
+           // Log but continue regardless
+           logger.error(`Releasing local queue failed: ${e}`, { error: rawE });
+         }
+-        try {
+-          // Note: this runs regardless of success of the above
+-          await onDeactivate?.();
+-        } catch (rawE) {
++        if (onDeactivateResult.status === "rejected") {
++          const rawE = onDeactivateResult.reason;
+           const e = coerceError(rawE);
+           errors.push(e);
+           // Log but continue regardless
+@@ -672,7 +706,11 @@ export function _runTaskList(
+   }
+ 
+   let terminated = false;
+-  async function terminate() {
++  /**
++   * @param timeout - if this rejects, stop waiting for the outcomes of jobs to
++   * be written to the database
++   */
++  async function terminate(timeout?: Promise<never>) {
+     if (!terminated) {
+       terminated = true;
+ 
+@@ -682,10 +720,11 @@ export function _runTaskList(
+       const releaseCompleteJobPromise = releaseCompleteJob?.();
+       const releaseFailJobPromise = releaseFailJob?.();
+       const [releaseCompleteJobResult, releaseFailJobResult] =
+-        await Promise.allSettled([
+-          releaseCompleteJobPromise,
+-          releaseFailJobPromise,
+-        ]);
++        await Promise.allSettled(
++          [releaseCompleteJobPromise, releaseFailJobPromise].map((promise) =>
++            timeout ? Promise.race([promise, timeout]) : promise,
++          ),
++        );
+       if (releaseCompleteJobResult.status === "rejected") {
+         const error = coerceError(releaseCompleteJobResult.reason);
+         _finErrors.push(error);
+@@ -759,6 +798,7 @@ export function _runTaskList(
+       return;
+     }
+     finished = true;
++    clearTimeout(abandonTimer);
+     if (e != null) {
+       _finErrors.push(coerceError(e));
+     }
+@@ -790,6 +830,10 @@ export function _runTaskList(
+     _forcefulShuttingDown: false,
+     _workers: [],
+     _withPgClient: withPgClient,
++    _abandonableWithPgClient: makeAbortableWithPgClient(
++      withPgClient,
++      abandonController.signal,
++    ),
+     get worker() {
+       return concurrency === 1 ? (this._workers[0] ?? null) : null;
+     },
+@@ -1010,6 +1054,13 @@ export function _runTaskList(
+             workerPool,
+             message,
+           });
++          /** Limits how long we spend on the final writes to the database */
++          let writeTimeout: Promise<never> | undefined;
++          const getWriteTimeout = () =>
++            (writeTimeout ??= rejectAfter(
++              SHUTDOWN_DATABASE_TIMEOUT,
++              `PostgreSQL did not answer within ${SHUTDOWN_DATABASE_TIMEOUT}ms; some jobs may remain locked`,
++            ));
+           try {
+             logger.debug(`Attempting forceful shutdown`);
+             const timeout = new Promise<void>((_resolve, reject) => {
+@@ -1091,13 +1142,16 @@ export function _runTaskList(
+                 },
+               );
+               try {
+-                const cancelledJobs = await failJobs(
+-                  compiledSharedOptions,
+-                  withPgClient,
+-                  workerPool.id,
+-                  forceFailedJobs,
+-                  message,
+-                );
++                const cancelledJobs = await Promise.race([
++                  failJobs(
++                    compiledSharedOptions,
++                    withPgClient,
++                    workerPool.id,
++                    forceFailedJobs,
++                    message,
++                  ),
++                  getWriteTimeout(),
++                ]);
+ 
+                 logger.debug(`Cancelled ${cancelledJobs.length} jobs`, {
+                   cancelledJobs,
+@@ -1160,7 +1214,7 @@ export function _runTaskList(
+             throw error;
+           } finally {
+             if (!terminated) {
+-              await terminate();
++              await terminate(getWriteTimeout());
+             }
+           }
+         },
+@@ -1238,27 +1292,34 @@ export function _runTaskList(
+           },
+         )
+       : null;
+-  const getJob: GetJobFunction = localQueue
+-    ? async (workerId, flagsToSkip) => {
+-        if (!workerPool._active) {
+-          return undefined;
+-        }
+-        return localQueue.getJob(workerId, flagsToSkip);
++  const getJob: GetJobFunction = async (workerId, flagsToSkip) => {
++    if (!workerPool._active) {
++      return undefined;
++    }
++    try {
++      if (localQueue) {
++        return await localQueue.getJob(workerId, flagsToSkip);
+       }
+-    : async (_workerId, flagsToSkip) => {
+-        if (!workerPool._active) {
+-          return undefined;
+-        }
+-        const jobs = await batchGetJobs(
+-          compiledSharedOptions,
+-          withPgClient,
+-          tasks,
+-          workerPool.id,
+-          flagsToSkip,
+-          1,
++      const jobs = await batchGetJobs(
++        compiledSharedOptions,
++        workerPool._abandonableWithPgClient,
++        tasks,
++        workerPool.id,
++        flagsToSkip,
++        1,
++      );
++      return jobs[0];
++    } catch (e) {
++      const { signal } = abandonController;
++      if (signal.aborted && e === signal.reason) {
++        logger.warn(
++          `Shutting down without waiting any longer for the result of a query for jobs: ${coerceError(e).message}`,
+         );
+-        return jobs[0];
+-      };
++        return undefined;
++      }
++      throw e;
++    }
++  };
+ 
+   const { release: releaseCompleteJob, fn: completeJob }: Batcher<DbJob> =
+     completeJobBatchDelay >= 0
+@@ -1448,7 +1509,10 @@ export const runTaskListOnce = (
+     continuous: false,
+   });
+ 
+-  const resetPromise = resetLockedAt(compiledSharedOptions, withPgClient);
++  const resetPromise = resetLockedAt(
++    compiledSharedOptions,
++    pool._abandonableWithPgClient,
++  );
+ 
+   resetPromise.then(
+     () => {
+diff --git a/src/taskIdentifiers.ts b/src/taskIdentifiers.ts
+index a739270..6c555cd 100644
+--- a/src/taskIdentifiers.ts
++++ b/src/taskIdentifiers.ts
+@@ -40,7 +40,7 @@ export function getTaskDetails(
+     const { escapedWorkerSchema } = compiledSharedOptions;
+     assert.ok(supportedTaskNames.length, "No runnable tasks!");
+     cache.lastStr = str;
+-    cache.lastDigest = (async () => {
++    const promise = (async () => {
+       const { rows } = await withPgClient.withRetries(async (client) => {
+         await client.query({
+           text: `insert into ${escapedWorkerSchema}._private_tasks as tasks (identifier) select i from unnest($1::text[]) as u(i) where not exists (select 1 from ${escapedWorkerSchema}._private_tasks as existing where existing.identifier = u.i) on conflict do nothing`,
+@@ -69,6 +69,13 @@ export function getTaskDetails(
+       cache.lastStr = str;
+       return cache.lastDigest;
+     })();
++    cache.lastDigest = promise;
++    promise.catch(() => {
++      // Don't cache the failure; try again next time
++      if (cache.lastDigest === promise) {
++        cache.lastStr = "";
++      }
++    });
+   }
+   return cache.lastDigest;
+ }
+diff --git a/src/worker.ts b/src/worker.ts
+index 4eaf568..accc6af 100644
+--- a/src/worker.ts
++++ b/src/worker.ts
+@@ -94,7 +94,8 @@ export function makeNewWorker(
+       active = false;
+       safeEmit(ctx, "worker:release", { ctx, worker });
+ 
+-      if (cancelDoNext()) {
++      if (cancelDoNext() || worker._start) {
++        // Idle, or never started
+         workerDeferred.resolve();
+       } else if (force) {
+         // TODO: do `abortController.abort()` instead
+@@ -133,8 +134,10 @@ export function makeNewWorker(
+     _start: autostart
+       ? null
+       : () => {
+-          doNext(true);
+           worker._start = null;
++          if (active) {
++            doNext(true);
++          }
+         },
+   };
+ 
+diff --git a/website/docs/error-handling.md b/website/docs/error-handling.md
+index 3607c11..f53694e 100644
+--- a/website/docs/error-handling.md
++++ b/website/docs/error-handling.md
+@@ -25,6 +25,15 @@ will trigger a forceful shutdown: all running jobs will be &ldquo;failed&rdquo;
+ (i.e. will retry on another worker after their exponential back-off) and then
+ the worker will exit.
+ 
++If PostgreSQL stops answering whilst its connections stay open (for example
++because its host hangs), a worker that is shutting down will wait 5 seconds for
++an answer and then exit without it. The exception is a worker that has a job: on
++graceful shutdown it will continue to wait until the job is complete and its
++result has been written to the database. Send a second termination signal if you
++don&apos;t want to wait for this. In either case jobs may remain locked, see
++below: those whose result was not written, and any job that PostgreSQL assigns
++to the worker once it recovers, if the worker had already asked for one.
++
+ ## Instantaneous exit
+ 
+ If the worker is terminated in a way that cannot be handled (e.g.

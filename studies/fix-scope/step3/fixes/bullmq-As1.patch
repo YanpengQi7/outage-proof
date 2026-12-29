@@ -1,0 +1,232 @@
+diff --git a/src/classes/node-redis-client.ts b/src/classes/node-redis-client.ts
+index fd9d96f..b6fc5bf 100644
+--- a/src/classes/node-redis-client.ts
++++ b/src/classes/node-redis-client.ts
+@@ -360,13 +360,13 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+       this.statusOverride = 'end';
+     }
+     try {
+-      if (this.raw.isOpen) {
+-        // Use destroy() for immediate teardown. This interrupts any pending
+-        // blocking commands (e.g. BZPOPMIN) without waiting for them to
+-        // complete. The resulting "Disconnects client" rejections are handled
+-        // by BullMQ's isNotConnectionError() checks.
+-        this.raw.destroy();
+-      }
++      // Use destroy() for immediate teardown. This interrupts any pending
++      // blocking commands (e.g. BZPOPMIN) without waiting for them to
++      // complete. The resulting "Disconnects client" rejections are handled
++      // by BullMQ's isNotConnectionError() checks.
++      // Don't skip this when !raw.isOpen: a QUIT still awaiting its reply has
++      // already cleared that flag while the socket is very much alive.
++      this.raw.destroy();
+     } catch {
+       // Swallow errors from already-closed connections
+     }
+diff --git a/src/classes/redis-connection.ts b/src/classes/redis-connection.ts
+index 5ea777c..51c9010 100644
+--- a/src/classes/redis-connection.ts
++++ b/src/classes/redis-connection.ts
+@@ -44,6 +44,12 @@ const clusterClosingRefCount = Symbol('bullmqClusterClosingRefCount');
+ // while bounded enough that wedged workers recover within one or two ticks.
+ const DEFAULT_CLUSTER_RECONNECT_TIMEOUT_MS = 30_000;
+ 
++// How long `close()` waits for the reply to `QUIT` before dropping the
++// connection. A server which stops answering without closing the socket (hung
++// host, silently dropped packets) would otherwise keep `close()` pending
++// forever.
++const QUIT_TIMEOUT_MS = 5_000;
++
+ interface RedisCapabilities {
+   canDoubleTimeout: boolean;
+   canBlockFor1Ms: boolean;
+@@ -794,7 +800,7 @@ export class RedisConnection extends EventEmitter {
+             // become an unhandled rejection after we close the connection.
+             this.initializing?.catch(() => {});
+           } else {
+-            await this._client.quit();
++            await this.quitOrDisconnect();
+           }
+           // As IORedis does not update this status properly, we do it ourselves.
+           this._client['status'] = 'end';
+@@ -817,6 +823,37 @@ export class RedisConnection extends EventEmitter {
+     }
+   }
+ 
++  /**
++   * Quits gracefully, letting pending commands get their replies first. If the
++   * server does not answer in time, the connection is disconnected instead,
++   * which rejects whatever is still pending.
++   */
++  private async quitOrDisconnect(): Promise<void> {
++    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
++    const timeout = new Promise<boolean>(resolve => {
++      timeoutHandle = setTimeout(() => resolve(false), QUIT_TIMEOUT_MS);
++    });
++
++    const quit = this._client.quit().then(
++      () => true,
++      (error: Error) => {
++        // The `commandTimeout` option can expire before our own deadline.
++        if (error.message === 'Command timed out') {
++          return false;
++        }
++        throw error;
++      },
++    );
++
++    try {
++      if (!(await Promise.race([quit, timeout]))) {
++        await this.disconnect();
++      }
++    } finally {
++      clearTimeout(timeoutHandle);
++    }
++  }
++
+   private async getRedisVersionAndType(): Promise<{
+     version: string;
+     databaseType: DatabaseType;
+diff --git a/tests/connection.test.ts b/tests/connection.test.ts
+index 613dd90..8b05188 100644
+--- a/tests/connection.test.ts
++++ b/tests/connection.test.ts
+@@ -3,6 +3,7 @@ import {
+   getRedisConnection,
+   getBlockingRedisConnection,
+ } from './utils/get-redis-client';
++import { createFreezableProxy } from './utils/create-freezable-proxy';
+ import { default as IORedis, RedisOptions } from 'ioredis';
+ import { EventEmitter } from 'node:events';
+ import {
+@@ -1022,6 +1023,46 @@ describe('connection', () => {
+     expect(client.status).toEqual('end');
+   });
+ 
++  describe('when redis stops answering but keeps the connection open', () => {
++    it.each([
++      ['by default', {}],
++      ['with a short commandTimeout', { commandTimeout: 1000 }],
++    ])(
++      'should still close the queue %s',
++      async (_, options) => {
++        const proxy = await createFreezableProxy(
++          6379,
++          process.env.REDIS_HOST || 'localhost',
++        );
++        const queue = new Queue(`test-${randomUUID()}`, {
++          connection: { host: '127.0.0.1', port: proxy.port, ...options },
++          prefix,
++          skipMetasUpdate: true,
++        });
++        queue.on('error', () => {});
++
++        try {
++          await queue.waitUntilReady();
++          const client = getRedisConnection(queue)['_client'];
++          const ended = new Promise<void>(resolve =>
++            client.once('end', resolve),
++          );
++
++          proxy.freeze();
++          const adding = expect(queue.add('test', {})).rejects.toThrow();
++
++          await queue.close();
++
++          await ended;
++          await adding;
++        } finally {
++          await proxy.close();
++        }
++      },
++      15_000,
++    );
++  });
++
+   it('should recover from a connection loss', async () => {
+     let processor;
+ 
+diff --git a/tests/node-redis.test.ts b/tests/node-redis.test.ts
+index 015539f..aeff232 100644
+--- a/tests/node-redis.test.ts
++++ b/tests/node-redis.test.ts
+@@ -24,6 +24,7 @@ import {
+ } from '../src/classes';
+ import { IRedisClient } from '../src/interfaces';
+ import { randomUUID } from '../src/utils';
++import { createFreezableProxy } from './utils/create-freezable-proxy';
+ 
+ const redisHost = process.env.REDIS_HOST || 'localhost';
+ const redisPort = Number(process.env.REDIS_PORT) || 6379;
+@@ -397,3 +398,29 @@ describe('node-redis adapter', () => {
+     });
+   });
+ });
++
++describe('node-redis adapter with an unresponsive server', () => {
++  it('should drop the socket on disconnect() while quit() is pending', async () => {
++    const proxy = await createFreezableProxy(redisPort, redisHost);
++    const raw = createClient({
++      url: `redis://127.0.0.1:${proxy.port}`,
++    });
++    const adapter = createNodeRedisClient(raw as RedisClientType);
++    adapter.on('error', () => {});
++
++    try {
++      await adapter.connect();
++      let ended = false;
++      raw.once('end', () => (ended = true));
++
++      proxy.freeze();
++      const quitting = adapter.quit();
++      adapter.disconnect();
++
++      await quitting;
++      expect(ended).toBe(true);
++    } finally {
++      await proxy.close();
++    }
++  });
++});
+diff --git a/tests/utils/create-freezable-proxy.ts b/tests/utils/create-freezable-proxy.ts
+new file mode 100644
+index 0000000..c72090b
+--- /dev/null
++++ b/tests/utils/create-freezable-proxy.ts
+@@ -0,0 +1,36 @@
++import { AddressInfo, createConnection, createServer, Socket } from 'node:net';
++
++/**
++ * A proxy in front of Redis which can be frozen: connections stay open but
++ * nothing is forwarded anymore, like a hung server.
++ */
++export async function createFreezableProxy(port: number, host: string) {
++  const sockets: Socket[] = [];
++
++  const server = createServer({ allowHalfOpen: true }, downstream => {
++    const upstream = createConnection(port, host);
++    sockets.push(downstream, upstream);
++    downstream.on('error', () => {});
++    upstream.on('error', () => {});
++    downstream.pipe(upstream, { end: false });
++    upstream.pipe(downstream, { end: false });
++  });
++
++  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++
++  return {
++    port: (server.address() as AddressInfo).port,
++    freeze() {
++      for (const socket of sockets) {
++        socket.unpipe();
++        socket.pause();
++      }
++    },
++    async close() {
++      for (const socket of sockets) {
++        socket.destroy();
++      }
++      await new Promise(resolve => server.close(resolve));
++    },
++  };
++}

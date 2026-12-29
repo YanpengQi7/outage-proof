@@ -1,0 +1,398 @@
+diff --git a/backend/src/db/hung-database.test.ts b/backend/src/db/hung-database.test.ts
+new file mode 100644
+index 0000000..2d33982
+--- /dev/null
++++ b/backend/src/db/hung-database.test.ts
+@@ -0,0 +1,108 @@
++import { Knex } from "knex";
++import pg from "pg";
++
++import { HUNG_DATABASE_AFTER_MS, waitForHungDatabase } from "./hung-database";
++
++const never = () => new Promise<never>(() => {});
++const serverError = () => Promise.reject(new pg.DatabaseError("sorry, too many clients already", 0, "error"));
++const refused = () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
++
++const fakeDatabase = ({ used = 1, connect }: { used?: number; connect?: () => Promise<never> } = {}) => {
++  const state = {
++    used,
++    connect,
++    query: async (): Promise<unknown> => ({}),
++    ended: 0
++  };
++  const client = {
++    pool: { numUsed: () => state.used, numPendingAcquires: () => 0, numPendingCreates: () => 0 },
++    acquireRawConnection: vi.fn(async () => {
++      if (state.connect) return state.connect();
++      return {
++        query: () => state.query(),
++        end: async () => {
++          state.ended += 1;
++        }
++      };
++    })
++  };
++  return { state, client, db: { client } as unknown as Knex };
++};
++
++const watch = (db: Knex) => {
++  const result = { hung: false };
++  void waitForHungDatabase(db).then(() => {
++    result.hung = true;
++  });
++  return result;
++};
++
++describe("waitForHungDatabase", () => {
++  beforeEach(() => {
++    vi.useFakeTimers();
++  });
++
++  afterEach(() => {
++    vi.useRealTimers();
++  });
++
++  test.each([
++    ["new connections get no reply", never],
++    ["new connections are refused", refused]
++  ])("resolves when work is outstanding and %s", async (_, connect) => {
++    const { db } = fakeDatabase({ connect });
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(HUNG_DATABASE_AFTER_MS - 1);
++    expect(result.hung).toBe(false);
++
++    await vi.advanceTimersByTimeAsync(5_000);
++    expect(result.hung).toBe(true);
++  });
++
++  test("resolves when connections open but queries get no reply", async () => {
++    const { db, state } = fakeDatabase();
++    state.query = never;
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(HUNG_DATABASE_AFTER_MS + 5_000);
++    expect(result.hung).toBe(true);
++  });
++
++  test("never resolves for slow work on a database that answers, and closes its probe connections", async () => {
++    const { db, state, client } = fakeDatabase();
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(10 * 60_000);
++    expect(result.hung).toBe(false);
++    expect(client.acquireRawConnection).toHaveBeenCalled();
++    expect(state.ended).toBe(client.acquireRawConnection.mock.calls.length);
++  });
++
++  test("counts an error the server sent as an answer", async () => {
++    const { db } = fakeDatabase({ connect: serverError });
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(60_000);
++    expect(result.hung).toBe(false);
++  });
++
++  test("ignores a database nothing is waiting for", async () => {
++    const { db, client } = fakeDatabase({ used: 0, connect: never });
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(60_000);
++    expect(result.hung).toBe(false);
++    expect(client.acquireRawConnection).not.toHaveBeenCalled();
++  });
++
++  test("starts over when the database answers again", async () => {
++    const { db, state } = fakeDatabase({ connect: never });
++    const result = watch(db);
++
++    await vi.advanceTimersByTimeAsync(HUNG_DATABASE_AFTER_MS - 4_000);
++    state.connect = undefined;
++    await vi.advanceTimersByTimeAsync(60_000);
++    expect(result.hung).toBe(false);
++  });
++});
+diff --git a/backend/src/db/hung-database.ts b/backend/src/db/hung-database.ts
+new file mode 100644
+index 0000000..e18999f
+--- /dev/null
++++ b/backend/src/db/hung-database.ts
+@@ -0,0 +1,54 @@
++import { Knex } from "knex";
++import pg from "pg";
++
++import { delay } from "@app/lib/delay";
++
++export const HUNG_DATABASE_AFTER_MS = 10_000;
++const PROBE_INTERVAL_MS = 2_000;
++const PROBE_TIMEOUT_MS = 3_000;
++
++type TKnexClient = {
++  // Unset once the Knex instance is destroyed.
++  pool?: { numUsed: () => number; numPendingAcquires: () => number; numPendingCreates: () => number };
++  acquireRawConnection: () => Promise<{ query: (sql: string) => Promise<unknown>; end: () => Promise<void> }>;
++};
++
++const hasOutstandingWork = ({ pool }: TKnexClient) =>
++  pool ? pool.numUsed() + pool.numPendingAcquires() + pool.numPendingCreates() > 0 : false;
++
++// Opens its own connection, because busy but healthy work can hold every connection in the pool.
++const probe = async (client: TKnexClient) => {
++  const connection = await client.acquireRawConnection();
++  try {
++    await connection.query("SELECT 1");
++    return true;
++  } finally {
++    void connection.end();
++  }
++};
++
++const isAnswering = async (client: TKnexClient) => {
++  try {
++    return await Promise.race([probe(client), delay(PROBE_TIMEOUT_MS).then(() => false)]);
++  } catch (err) {
++    // An error the server sent, such as "too many clients", is an answer. A refused or unreachable connection is not:
++    // connections opened before the host went away can still hang.
++    return err instanceof pg.DatabaseError;
++  }
++};
++
++/**
++ * Resolves once `db` has work outstanding and has not answered for HUNG_DATABASE_AFTER_MS. Queries have no timeout, so
++ * that work may never finish. Slow work on a database that answers never resolves this, however long it takes.
++ */
++export const waitForHungDatabase = async (db: Knex) => {
++  const client = db.client as TKnexClient;
++  let lastOkAt = Date.now();
++
++  while (Date.now() - lastOkAt < HUNG_DATABASE_AFTER_MS) {
++    // eslint-disable-next-line no-await-in-loop
++    await delay(PROBE_INTERVAL_MS);
++    // eslint-disable-next-line no-await-in-loop
++    if (!hasOutstandingWork(client) || (await isAnswering(client))) lastOkAt = Date.now();
++  }
++};
+diff --git a/backend/src/db/index.ts b/backend/src/db/index.ts
+index abebdf6..d4577db 100644
+--- a/backend/src/db/index.ts
++++ b/backend/src/db/index.ts
+@@ -1,2 +1,2 @@
+ export type { TDbClient } from "./instance";
+-export { initAuditLogDbConnection, initDbConnection } from "./instance";
++export { getReadReplicas, initAuditLogDbConnection, initDbConnection } from "./instance";
+diff --git a/backend/src/db/instance.ts b/backend/src/db/instance.ts
+index c2e3d01..7c8d1fe 100644
+--- a/backend/src/db/instance.ts
++++ b/backend/src/db/instance.ts
+@@ -36,6 +36,12 @@ export const DbApplicationName = {
+ const DEFAULT_POOL: TDbPoolConfig = { min: 0, max: 10 };
+ 
+ export type TDbClient = Knex;
++
++const readReplicasByPrimary = new WeakMap<Knex, Knex[]>();
++
++/** The read replica clients initDbConnection created along with this primary. */
++export const getReadReplicas = (db: Knex) => readReplicasByPrimary.get(db) ?? [];
++
+ export const initDbConnection = ({
+   dbConnectionUri,
+   dbRootCert,
+@@ -112,6 +118,7 @@ export const initDbConnection = ({
+       pool: replicaPool
+     });
+   });
++  readReplicasByPrimary.set(db, readReplicaDbs);
+ 
+   return db;
+ };
+diff --git a/backend/src/main.ts b/backend/src/main.ts
+index 9e8d474..99a3195 100644
+--- a/backend/src/main.ts
++++ b/backend/src/main.ts
+@@ -11,7 +11,7 @@ import { InstanceConfigCoreModule } from "@app/domains/platform/instance-config-
+ import { keyValueStoreDALFactory } from "@app/keystore/key-value-store-dal";
+ 
+ import { runMigrations } from "./auto-start-migrations";
+-import { initAuditLogDbConnection, initDbConnection } from "./db";
++import { getReadReplicas, initAuditLogDbConnection, initDbConnection } from "./db";
+ import { keyStoreFactory } from "./keystore/keystore";
+ import { buildClickHouseFromConfig } from "./lib/config/clickhouse";
+ import { formatSmtpConfig, getDatabaseCredentials, initEnvConfig } from "./lib/config/env";
+@@ -24,6 +24,7 @@ import { registerInfrastructureMetrics } from "./lib/telemetry/metrics";
+ import { queueServiceFactory } from "./queue";
+ import { main } from "./server/app";
+ import { bootstrapCheck } from "./server/boot-strap-check";
++import { gracefulShutdownFactory } from "./server/graceful-shutdown";
+ import { smtpServiceFactory } from "./services/smtp/smtp-service";
+ 
+ dotenv.config();
+@@ -95,23 +96,21 @@ const run = async () => {
+ 
+   const bootstrap = await bootstrapCheck({ db, smtp });
+ 
+-  // eslint-disable-next-line
+-  process.on("SIGINT", async () => {
+-    await server.close();
+-    await queue.shutdown();
+-    await db.destroy();
+-    await removeTemporaryBaseDirectory();
+-    process.exit(0);
+-  });
+-
+-  // eslint-disable-next-line
+-  process.on("SIGTERM", async () => {
+-    await server.close();
+-    await queue.shutdown();
+-    await db.destroy();
+-    await removeTemporaryBaseDirectory();
+-    process.exit(0);
++  const shutdown = gracefulShutdownFactory({
++    steps: [
++      { name: "HTTP server", run: () => server.close() },
++      { name: "queue workers", run: () => queue.shutdown() },
++      { name: "database pool", run: () => db.destroy() }
++    ],
++    databases: [
++      { name: "primary database", db },
++      ...getReadReplicas(db).map((replica) => ({ name: "read replica database", db: replica })),
++      ...(auditLogDb ? [{ name: "audit log database", db: auditLogDb }] : [])
++    ],
++    cleanup: removeTemporaryBaseDirectory
+   });
++  process.on("SIGINT", () => void shutdown());
++  process.on("SIGTERM", () => void shutdown());
+ 
+   if (!envConfig.isDevelopmentMode) {
+     process.on("uncaughtException", (error) => {
+diff --git a/backend/src/server/graceful-shutdown.test.ts b/backend/src/server/graceful-shutdown.test.ts
+new file mode 100644
+index 0000000..dc42f13
+--- /dev/null
++++ b/backend/src/server/graceful-shutdown.test.ts
+@@ -0,0 +1,66 @@
++import { Knex } from "knex";
++
++import { waitForHungDatabase } from "@app/db/hung-database";
++import { initLogger } from "@app/lib/logger";
++
++import { gracefulShutdownFactory } from "./graceful-shutdown";
++
++vi.mock("@app/db/hung-database", () => ({ HUNG_DATABASE_AFTER_MS: 10_000, waitForHungDatabase: vi.fn() }));
++
++const never = () => new Promise<never>(() => {});
++const primary = { name: "primary database", db: {} as Knex };
++const replica = { name: "read replica database", db: {} as Knex };
++
++describe("gracefulShutdownFactory", () => {
++  const calls: string[] = [];
++  const step = (name: string, run: () => Promise<unknown> = async () => {}) => ({
++    name,
++    run: () => {
++      calls.push(name);
++      return run();
++    }
++  });
++  const cleanup = async () => {
++    calls.push("cleanup");
++  };
++
++  beforeAll(() => {
++    initLogger();
++  });
++
++  beforeEach(() => {
++    calls.length = 0;
++    vi.mocked(waitForHungDatabase).mockReset().mockImplementation(never);
++    vi.spyOn(process, "exit").mockImplementation((code) => {
++      calls.push(`exit ${code}`);
++      return undefined as never;
++    });
++  });
++
++  afterEach(() => {
++    vi.restoreAllMocks();
++  });
++
++  test("runs the steps in order and exits with 0", async () => {
++    await gracefulShutdownFactory({ steps: [step("a"), step("b")], databases: [primary], cleanup })();
++    expect(calls).toEqual(["a", "b", "cleanup", "exit 0"]);
++  });
++
++  test("abandons a stuck step when any database hangs, and exits with 1", async () => {
++    vi.mocked(waitForHungDatabase).mockImplementation((db) => (db === replica.db ? Promise.resolve() : never()));
++    await gracefulShutdownFactory({ steps: [step("a", never), step("b")], databases: [primary, replica], cleanup })();
++    expect(calls).toEqual(["a", "cleanup", "exit 1"]);
++  });
++
++  test("runs the remaining steps when one fails, and exits with 1", async () => {
++    const failing = step("a", () => Promise.reject(new Error("boom")));
++    await gracefulShutdownFactory({ steps: [failing, step("b")], databases: [primary], cleanup })();
++    expect(calls).toEqual(["a", "b", "cleanup", "exit 1"]);
++  });
++
++  test("shuts down once when signalled twice", async () => {
++    const shutdown = gracefulShutdownFactory({ steps: [step("a")], databases: [primary], cleanup });
++    await Promise.all([shutdown(), shutdown()]);
++    expect(calls).toEqual(["a", "cleanup", "exit 0"]);
++  });
++});
+diff --git a/backend/src/server/graceful-shutdown.ts b/backend/src/server/graceful-shutdown.ts
+new file mode 100644
+index 0000000..0245b7a
+--- /dev/null
++++ b/backend/src/server/graceful-shutdown.ts
+@@ -0,0 +1,54 @@
++import { Knex } from "knex";
++
++import { HUNG_DATABASE_AFTER_MS, waitForHungDatabase } from "@app/db/hung-database";
++import { logger } from "@app/lib/logger";
++
++type TGracefulShutdownDeps = {
++  // Run in order. Each waits for its in-flight work, with no time limit while the databases answer.
++  steps: { name: string; run: () => Promise<unknown> }[];
++  databases: { name: string; db: Knex }[];
++  // Runs last, also when the steps were abandoned, so it must not depend on a database.
++  cleanup: () => Promise<void>;
++};
++
++/**
++ * Returns the handler for SIGTERM and SIGINT. Exits with 0 once every step is done, or with 1 if a step failed or was
++ * abandoned because a database it may be waiting for hangs. Abandoned work is recovered as after a crash: Postgres rolls
++ * back open transactions, BullMQ retries stalled jobs, and cron leases expire.
++ */
++export const gracefulShutdownFactory = ({ steps, databases, cleanup }: TGracefulShutdownDeps) => {
++  let isShuttingDown = false;
++
++  return async () => {
++    if (isShuttingDown) return;
++    isShuttingDown = true;
++
++    let exitCode = 0;
++    let currentStep = "";
++
++    const runSteps = async () => {
++      for (const { name, run } of steps) {
++        currentStep = name;
++        try {
++          // eslint-disable-next-line no-await-in-loop
++          await run();
++        } catch (err) {
++          exitCode = 1;
++          logger.error(err, `Shutdown: failed to close the ${name}`);
++        }
++      }
++    };
++
++    const watchDatabase = async ({ name, db }: { name: string; db: Knex }) => {
++      await waitForHungDatabase(db);
++      exitCode = 1;
++      logger.error(
++        `Shutdown: the ${name} has not answered for ${HUNG_DATABASE_AFTER_MS / 1000}s, exiting without waiting for in-flight work [step=${currentStep}]`
++      );
++    };
++
++    await Promise.race([runSteps(), ...databases.map(watchDatabase)]);
++    await cleanup();
++    process.exit(exitCode);
++  };
++};

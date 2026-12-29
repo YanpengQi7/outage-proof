@@ -1,0 +1,263 @@
+diff --git a/api/server/experimental.js b/api/server/experimental.js
+index fcacc7d..f8f5638 100644
+--- a/api/server/experimental.js
++++ b/api/server/experimental.js
+@@ -384,11 +384,10 @@ if (cluster.isMaster) {
+    * Each worker runs a full Express server instance
+    */
+   const app = express();
+-  const readiness = createStartupReadiness({
+-    useRedis: cacheConfig.USE_REDIS,
+-    ioredis: ioredisClient,
+-    keyv: keyvRedisClient,
+-  });
++  const readiness = createStartupReadiness(
++    { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
++    mongoose.connection,
++  );
+   app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
+   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
+   // but an already-fired scheduled generation can still reach HITL here. Settle
+diff --git a/api/server/index.js b/api/server/index.js
+index e389450..23e3663 100644
+--- a/api/server/index.js
++++ b/api/server/index.js
+@@ -377,11 +377,11 @@ const startServer = async () => {
+   app.get('/livez', (_req, res) => res.status(200).send('OK'));
+   app.get(
+     '/readyz',
+-    createReadinessHandler(() => serverReady, {
+-      useRedis: cacheConfig.USE_REDIS,
+-      ioredis: ioredisClient,
+-      keyv: keyvRedisClient,
+-    }),
++    createReadinessHandler(
++      () => serverReady,
++      { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
++      mongoose.connection,
++    ),
+   );
+ 
+   /* Middleware */
+diff --git a/packages/api/src/app/readiness.spec.ts b/packages/api/src/app/readiness.spec.ts
+index 380a12b..2b7e9a5 100644
+--- a/packages/api/src/app/readiness.spec.ts
++++ b/packages/api/src/app/readiness.spec.ts
+@@ -1,12 +1,20 @@
+ import IoRedis from 'ioredis';
+ import express from 'express';
++import mongoose from 'mongoose';
++import { MongoMemoryServer } from 'mongodb-memory-server';
+ import request from 'supertest';
+ import { createClient } from '@keyv/redis';
+ import type { RedisClientType } from '@redis/client';
+ import type { Request, Response } from 'express';
++import type { MongoReadinessConnection } from './readiness';
+ import type { RespServer } from '~/cache/__tests__/resp.helper';
+ import type { RedisReadinessClients } from './readiness';
+-import { createReadinessHandler, createStartupReadiness, isRedisReady } from './readiness';
++import {
++  createReadinessHandler,
++  createStartupReadiness,
++  isMongoReady,
++  isRedisReady,
++} from './readiness';
+ import { startRespServer, waitFor } from '~/cache/__tests__/resp.helper';
+ 
+ const clients = (overrides: Partial<RedisReadinessClients> = {}): RedisReadinessClients => ({
+@@ -16,6 +24,66 @@ const clients = (overrides: Partial<RedisReadinessClients> = {}): RedisReadiness
+   ...overrides,
+ });
+ 
++const mongo = (
++  readyState = mongoose.ConnectionStates.connected,
++  type = 'Single',
++  serverTypes: string[] = ['Standalone'],
++): MongoReadinessConnection => {
++  const servers = new Map(serverTypes.map((server, i) => [`host${i}`, { type: server }]));
++  const client = { topology: { description: { type, servers } } };
++  return {
++    readyState,
++    getClient: () => client as unknown as ReturnType<MongoReadinessConnection['getClient']>,
++  };
++};
++
++describe('isMongoReady', () => {
++  const { connected, disconnected, connecting, disconnecting } = mongoose.ConnectionStates;
++
++  it.each([disconnected, connecting, disconnecting])(
++    'is not ready when the connection is in state %s',
++    (readyState) => {
++      expect(isMongoReady(mongo(readyState))).toBe(false);
++    },
++  );
++
++  it('is not ready before a connection has a client', () => {
++    expect(isMongoReady(mongoose.createConnection())).toBe(false);
++  });
++
++  it('is not ready for a replica set without a primary', () => {
++    expect(isMongoReady(mongo(connected, 'ReplicaSetNoPrimary', ['RSSecondary']))).toBe(false);
++    expect(isMongoReady(mongo(connected, 'ReplicaSetWithPrimary', ['RSPrimary']))).toBe(true);
++  });
++
++  it('needs at least one reachable mongos for a sharded cluster', () => {
++    expect(isMongoReady(mongo(connected, 'Sharded', ['Unknown', 'Unknown']))).toBe(false);
++    expect(isMongoReady(mongo(connected, 'Sharded', ['Unknown', 'Mongos']))).toBe(true);
++  });
++});
++
++describe('isMongoReady with a live server', () => {
++  it('turns not ready when MongoDB goes away and ready again once it returns', async () => {
++    let server = await MongoMemoryServer.create();
++    const port = Number(new URL(server.getUri()).port);
++    const connection = await mongoose
++      .createConnection(server.getUri(), { heartbeatFrequencyMS: 500 })
++      .asPromise();
++    try {
++      expect(isMongoReady(connection)).toBe(true);
++
++      await server.stop();
++      await waitFor(() => !isMongoReady(connection), 5000);
++
++      server = await MongoMemoryServer.create({ instance: { port } });
++      await waitFor(() => isMongoReady(connection), 5000);
++    } finally {
++      await connection.close();
++      await server.stop();
++    }
++  }, 60_000);
++});
++
+ describe('isRedisReady', () => {
+   it('is ready when Redis is disabled, even without clients', () => {
+     expect(isRedisReady({ useRedis: false, ioredis: null, keyv: null })).toBe(true);
+@@ -96,8 +164,8 @@ describe('createReadinessHandler', () => {
+     handler({} as Request, res as unknown as Response);
+     return { code: res.status.mock.calls[0][0], body: res.send.mock.calls[0][0] };
+   };
+-  const probe = (serverReady: boolean, redis: RedisReadinessClients) =>
+-    respond(createReadinessHandler(() => serverReady, redis));
++  const probe = (serverReady: boolean, redis: RedisReadinessClients, db = mongo()) =>
++    respond(createReadinessHandler(() => serverReady, redis, db));
+ 
+   it('returns 503 before startup completes', () => {
+     expect(probe(false, clients())).toEqual({ code: 503, body: 'NOT_READY' });
+@@ -110,7 +178,13 @@ describe('createReadinessHandler', () => {
+     });
+   });
+ 
+-  it('returns 200 when started and Redis is connected', () => {
++  it('returns 503 after startup when MongoDB drops, with or without Redis', () => {
++    const down = mongo(mongoose.ConnectionStates.disconnected);
++    expect(probe(true, clients(), down).code).toBe(503);
++    expect(probe(true, clients({ useRedis: false }), down).code).toBe(503);
++  });
++
++  it('returns 200 when started with MongoDB and Redis connected', () => {
+     expect(probe(true, clients())).toEqual({ code: 200, body: 'OK' });
+   });
+ 
+@@ -123,7 +197,7 @@ describe('createReadinessHandler', () => {
+ 
+   it('re-evaluates readiness on every request', () => {
+     const keyv = { isReady: true };
+-    const handler = createReadinessHandler(() => true, clients({ keyv }));
++    const handler = createReadinessHandler(() => true, clients({ keyv }), mongo());
+     expect(respond(handler).code).toBe(200);
+     keyv.isReady = false;
+     expect(respond(handler).code).toBe(503);
+@@ -134,7 +208,7 @@ describe('createReadinessHandler', () => {
+ 
+ describe('worker startup readiness', () => {
+   const worker = (redis: RedisReadinessClients = clients({ useRedis: false })) => {
+-    const readiness = createStartupReadiness(redis);
++    const readiness = createStartupReadiness(redis, mongo());
+     const app = express();
+     app.get('/readyz', readiness.handler);
+     app.use('/api', readiness.gate);
+diff --git a/packages/api/src/app/readiness.ts b/packages/api/src/app/readiness.ts
+index 356b99f..0ad7e94 100644
+--- a/packages/api/src/app/readiness.ts
++++ b/packages/api/src/app/readiness.ts
+@@ -1,6 +1,9 @@
++import { ConnectionStates } from 'mongoose';
+ import type { Request, Response, RequestHandler } from 'express';
++import type { TopologyDescription } from 'mongodb';
+ import type { RedisClientType } from '@redis/client';
+ import type { Redis, Cluster } from 'ioredis';
++import type { Connection } from 'mongoose';
+ 
+ type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
+ 
+@@ -48,16 +51,43 @@ export function isRedisReady({ useRedis, ioredis, keyv }: RedisReadinessClients)
+   return isKeyvReady(keyv);
+ }
+ 
++export type MongoReadinessConnection = Pick<Connection, 'readyState' | 'getClient'>;
++
++/**
++ * Whether MongoDB can serve reads and writes, judged from what the driver's monitors
++ * already know, so a probe costs no round trip. Mongoose's `readyState` follows outages
++ * for a standalone server and for losing a replica set primary, but never leaves
++ * `connected` for a sharded cluster, or for a replica set first joined without a primary.
++ * Those two are read from the driver topology.
++ */
++export function isMongoReady(connection: MongoReadinessConnection): boolean {
++  if (connection.readyState !== ConnectionStates.connected) {
++    return false;
++  }
++  /** `topology` is left out of the driver's public types; Mongoose reads it the same way. */
++  const client = connection.getClient() as unknown as {
++    topology?: { description: TopologyDescription };
++  };
++  const description = client.topology?.description;
++  if (description?.type === 'ReplicaSetNoPrimary') {
++    return false;
++  }
++  if (description?.type === 'Sharded') {
++    return Array.from(description.servers.values()).some((server) => server.type !== 'Unknown');
++  }
++  return true;
++}
++
+ /**
+- * `/readyz` handler: 503 until startup completes, and again whenever Redis is configured
+- * but disconnected, so readiness-gated orchestration stops routing to a pod that cannot
+- * serve authenticated traffic. `/livez` stays unconditional so a Redis blip does not
+- * trigger a liveness restart loop.
++ * `/readyz` handler: 503 until startup completes, and again whenever MongoDB, or a
++ * configured Redis, is disconnected, so readiness-gated orchestration stops routing to a
++ * pod that cannot serve authenticated traffic. `/livez` stays unconditional so a datastore
++ * blip does not trigger a liveness restart loop.
+  */
+ export const createReadinessHandler =
+-  (isServerReady: () => boolean, redis: RedisReadinessClients) =>
++  (isServerReady: () => boolean, redis: RedisReadinessClients, mongo: MongoReadinessConnection) =>
+   (_req: Request, res: Response): void => {
+-    if (!isServerReady() || !isRedisReady(redis)) {
++    if (!isServerReady() || !isMongoReady(mongo) || !isRedisReady(redis)) {
+       res.status(503).send('NOT_READY');
+       return;
+     }
+@@ -65,7 +95,10 @@ export const createReadinessHandler =
+   };
+ 
+ /** Per-worker readiness: a healthy sibling must not admit work to an initializing worker. */
+-export function createStartupReadiness(redis: RedisReadinessClients): {
++export function createStartupReadiness(
++  redis: RedisReadinessClients,
++  mongo: MongoReadinessConnection,
++): {
+   handler: RequestHandler;
+   gate: RequestHandler;
+   markReady: () => void;
+@@ -83,7 +116,7 @@ export function createStartupReadiness(redis: RedisReadinessClients): {
+     });
+   };
+   return {
+-    handler: createReadinessHandler(() => initialized, redis),
++    handler: createReadinessHandler(() => initialized, redis, mongo),
+     gate,
+     markReady: () => {
+       initialized = true;

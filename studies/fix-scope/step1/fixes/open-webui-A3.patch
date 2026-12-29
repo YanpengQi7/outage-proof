@@ -1,0 +1,100 @@
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..7c9bafd 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import exit_if_database_stops_answering
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -411,6 +412,10 @@ https://github.com/open-webui/open-webui
+ async def lifespan(app: FastAPI):
+     app.state.main_loop = asyncio.get_running_loop()
+ 
++    # SQLite is a local file; only a database server can go silent.
++    if engine.dialect.name != 'sqlite':
++        exit_if_database_stops_answering(_sync_db_ping)
++
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+         # asyncio offloads bypass AnyIO's limiter, so configure both before the first offload.
+         anyio.to_thread.current_default_thread_limiter().total_tokens = THREAD_POOL_SIZE
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..2edc1a0
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,71 @@
++"""Keep a frozen database from blocking shutdown.
++
++A database that stops answering without closing its connections (hung host, packets
++silently dropped) leaves every query waiting forever. Shutdown then waits with them:
++Uvicorn for the requests, the lifespan for its own queries and the interpreter for the
++worker threads. Cancelling is no way out, because psycopg goes back to waiting for the
++server after a cancel, and psycopg2 blocks its thread in C.
++"""
++
++import logging
++import os
++import signal
++import threading
++import time
++from collections.abc import Callable
++from queue import SimpleQueue
++
++log = logging.getLogger(__name__)
++
++PING_INTERVAL = 1
++# Leaves room for the exit within the 10 seconds Docker allows before it kills a container.
++DATABASE_SILENCE_TIMEOUT = 5
++
++
++def exit_if_database_stops_answering(ping: Callable[[], None]) -> None:
++    """After a stop signal, end the process once *ping* has not succeeded for DATABASE_SILENCE_TIMEOUT seconds.
++
++    As long as the database answers, shutdown takes the time it needs, so requests in flight can finish.
++    Call it from the main thread once the server has installed its signal handlers.
++    """
++    if threading.current_thread() is not threading.main_thread():
++        return  # only the main thread can handle signals
++
++    signals: SimpleQueue[int] = SimpleQueue()
++
++    for name in ('SIGINT', 'SIGTERM', 'SIGBREAK'):
++        signum = getattr(signal, name, None)
++        handler = signal.getsignal(signum) if signum else None
++        if callable(handler):  # otherwise the signal already ends the process, or is ignored
++
++            def handle(signum, frame, handler=handler):
++                signals.put(signum)  # reentrant, unlike starting a thread or setting an event here
++                handler(signum, frame)
++
++            signal.signal(signum, handle)
++
++    # Daemon threads, so that they never hold up the exit themselves.
++    threading.Thread(target=_watch, args=(signals, ping), name='shutdown-database-watch', daemon=True).start()
++
++
++def _watch(signals: SimpleQueue, ping: Callable[[], None]) -> None:
++    signum = signals.get()
++    answered = threading.Event()
++
++    def keep_pinging():
++        while True:
++            time.sleep(PING_INTERVAL)
++            try:
++                ping()
++                answered.set()
++            except Exception as e:
++                log.warning('Database ping failed during shutdown: %r', e)
++
++    # A ping can hang as well, so it gets a thread of its own.
++    threading.Thread(target=keep_pinging, name='shutdown-database-ping', daemon=True).start()
++
++    while answered.wait(DATABASE_SILENCE_TIMEOUT):
++        answered.clear()
++
++    log.error('The database has not answered for %s seconds. Exiting without it.', DATABASE_SILENCE_TIMEOUT)
++    os._exit(128 + signum)

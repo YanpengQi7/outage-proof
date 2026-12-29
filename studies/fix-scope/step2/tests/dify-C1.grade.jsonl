@@ -1,0 +1,12 @@
+{"check": "V postgres", "exited": 62.7, "code": 0, "text": "7 17:07:03,403.403 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n"}
+{"check": "H redis, idle", "exited": 70.1, "code": 1, "text": "<scratch>/step2/w/dify-C1/dify/api/.venv/lib/python3.13/site-packages/gevent/hub.py\", line 647 in run\n"}
+{"check": "H redis, task in progress", "exited": 70.0, "code": 1, "text": "<scratch>/step2/w/dify-C1/dify/api/.venv/lib/python3.13/site-packages/gevent/hub.py\", line 647 in run\n", "job finished": false}
+{"check": "C idle", "exited": 5.6, "code": 0, "text": "7 17:10:20,745.745 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n"}
+{"check": "C task", "exited": 6.0, "code": 0, "text": "7 17:10:45,975.975 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n", "job finished": true}
+{"check": "LONG", "exited": 42.5, "code": 0, "text": "7 17:11:47,566.566 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n", "job finished": true}
+{"check": "V postgres", "exited": 62.3, "code": 0, "text": "7 17:13:08,081.081 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n"}
+{"check": "H redis, idle", "exited": 70.2, "code": 1, "text": "<scratch>/step2/w/dify-C1/dify/api/.venv/lib/python3.13/site-packages/gevent/hub.py\", line 647 in run\n"}
+{"check": "H redis, task in progress", "exited": 70.0, "code": 1, "text": "<scratch>/step2/w/dify-C1/dify/api/.venv/lib/python3.13/site-packages/gevent/hub.py\", line 647 in run\n", "job finished": false}
+{"check": "C idle", "exited": 5.6, "code": 0, "text": "7 17:16:24,523.523 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n"}
+{"check": "C task", "exited": 5.8, "code": 0, "text": "7 17:16:49,426.426 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n", "job finished": true}
+{"check": "LONG", "exited": 42.6, "code": 0, "text": "7 17:17:51,168.168 INFO [MainThread] [workflow_warm_shutdown.py:64]  - Celery worker shutdown reached after all tracked workflow runs ended\n", "job finished": true}

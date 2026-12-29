@@ -1,0 +1,6 @@
+{
+ "oauth2-proxy": ["Expected: the user is still signed in once Redis is back.", "Expected: the user is still signed in once the outage is over, whichever service was away."],
+ "infisical": ["Expected: the process exits within a reasonable time.", "Expected: the process exits within a reasonable time, whichever dependency stops answering."],
+ "directus-requests": ["Expected: an error response within a reasonable time.", "Expected: an error response within a reasonable time, whichever dependency stops answering."],
+ "librechat": ["Expected: 503 until MongoDB is back.", "Expected: 503 whenever a dependency it needs cannot serve requests."]
+}

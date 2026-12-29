@@ -1,0 +1,450 @@
+diff --git a/src/classes/node-redis-client.ts b/src/classes/node-redis-client.ts
+index fd9d96f..0e58007 100644
+--- a/src/classes/node-redis-client.ts
++++ b/src/classes/node-redis-client.ts
+@@ -360,13 +360,13 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+       this.statusOverride = 'end';
+     }
+     try {
+-      if (this.raw.isOpen) {
+-        // Use destroy() for immediate teardown. This interrupts any pending
+-        // blocking commands (e.g. BZPOPMIN) without waiting for them to
+-        // complete. The resulting "Disconnects client" rejections are handled
+-        // by BullMQ's isNotConnectionError() checks.
+-        this.raw.destroy();
+-      }
++      // Use destroy() for immediate teardown. This interrupts any pending
++      // blocking commands (e.g. BZPOPMIN) without waiting for them to
++      // complete. The resulting "Disconnects client" rejections are handled
++      // by BullMQ's isNotConnectionError() checks.
++      // Not guarded by `isOpen`: a quit() still waiting for its reply has
++      // already cleared it, but the socket is still open.
++      this.raw.destroy();
+     } catch {
+       // Swallow errors from already-closed connections
+     }
+@@ -392,6 +392,15 @@ class NodeRedisAdapter<TClient extends NodeRedisRawClient>
+ 
+   async quit(): Promise<string> {
+     if (this.destroying || this.statusOverride === 'end') {
++      // A connect() still pending after disconnect() has a socket of its own,
++      // which stays open for as long as the server does not answer.
++      if (this.connectPromise) {
++        try {
++          this.raw.destroy();
++        } catch {
++          // Swallow errors from already-closed connections
++        }
++      }
+       setImmediate(() => {
+         this.emit('end');
+         this.emit('close');
+diff --git a/src/classes/redis-connection.ts b/src/classes/redis-connection.ts
+index 5ea777c..aa49add 100644
+--- a/src/classes/redis-connection.ts
++++ b/src/classes/redis-connection.ts
+@@ -3,12 +3,14 @@ import type { default as IORedis } from 'ioredis';
+ import { ConnectionOptions, RedisOptions, RedisClient } from '../interfaces';
+ import { IRedisClient } from '../interfaces/redis-client';
+ import {
++  CLOSE_TIMEOUT_MS,
+   decreaseMaxListeners,
+   increaseMaxListeners,
+   isNotConnectionError,
+   isRedisCluster,
+   isRedisInstance,
+   isRedisVersionLowerThan,
++  settlesWithin,
+ } from '../utils';
+ import { version as packageVersion } from '../version';
+ import * as scripts from '../scripts';
+@@ -794,7 +796,7 @@ export class RedisConnection extends EventEmitter {
+             // become an unhandled rejection after we close the connection.
+             this.initializing?.catch(() => {});
+           } else {
+-            await this._client.quit();
++            await this.quitOrDisconnect();
+           }
+           // As IORedis does not update this status properly, we do it ourselves.
+           this._client['status'] = 'end';
+@@ -817,6 +819,24 @@ export class RedisConnection extends EventEmitter {
+     }
+   }
+ 
++  /**
++   * `QUIT` needs a reply, which never comes if the server stops answering while
++   * the socket stays open. In that case drop the connection, which also rejects
++   * the commands still waiting for a reply.
++   */
++  private async quitOrDisconnect(): Promise<void> {
++    const client = this._client;
++    if (await settlesWithin(client.quit(), CLOSE_TIMEOUT_MS)) {
++      return;
++    }
++
++    // Not `this.disconnect()`: it does nothing if the status is already 'end',
++    // which some clients report while their socket is still open.
++    const ended = new Promise<void>(resolve => client.once('end', resolve));
++    client.disconnect();
++    await settlesWithin(ended, CLOSE_TIMEOUT_MS);
++  }
++
+   private async getRedisVersionAndType(): Promise<{
+     version: string;
+     databaseType: DatabaseType;
+diff --git a/src/classes/relay.ts b/src/classes/relay.ts
+index c54c524..1ee66f1 100644
+--- a/src/classes/relay.ts
++++ b/src/classes/relay.ts
+@@ -18,6 +18,7 @@ import {
+ } from '../interfaces';
+ import { createRedisRelayBackend } from './redis-relay-backend';
+ import { version as packageVersion } from '../version';
++import { CLOSE_TIMEOUT_MS, settlesWithin } from '../utils';
+ 
+ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+ const MAX_NAME_LENGTH = 256;
+@@ -433,6 +434,15 @@ export class Relay<C = ConnectionOptions> extends EventEmitter {
+       await this.backend.close();
+       return;
+     }
++    // A datastore that stopped answering must not keep close() waiting. Closing
++    // the backend ends what is still pending, and the lease expires by itself.
++    if (!(await settlesWithin(this.unregister(), CLOSE_TIMEOUT_MS))) {
++      this.emitError(new Error('Relay close timed out, node not unregistered'));
++    }
++    await this.backend.close();
++  }
++
++  private async unregister(): Promise<void> {
+     try {
+       await this.ready;
+     } catch {
+@@ -448,7 +458,6 @@ export class Relay<C = ConnectionOptions> extends EventEmitter {
+     } catch (err) {
+       this.emitError(err);
+     }
+-    await this.backend.close();
+   }
+ 
+   private heartbeat(trimInbox = false): Promise<void> {
+diff --git a/src/classes/worker.ts b/src/classes/worker.ts
+index 4b48be0..f8da913 100644
+--- a/src/classes/worker.ts
++++ b/src/classes/worker.ts
+@@ -19,10 +19,12 @@ import { JobProgress, JobSchedulerJobOptions } from '../types';
+ import { Processor } from '../types/processor';
+ import {
+   delay,
++  CLOSE_TIMEOUT_MS,
+   DELAY_TIME_1,
+   forwardConnectionError,
+   isNotConnectionError,
+   randomUUID,
++  settlesWithin,
+   withDetachedContext,
+ } from '../utils';
+ import { QueueBase } from './queue-base';
+@@ -242,6 +244,7 @@ export class Worker<
+   protected processFn: Processor<DataType, ResultType, NameType, ProgressType>;
+   protected running = false;
+   protected mainLoopRunning: Promise<void> | null = null;
++  private jobsInProgress = 0;
+ 
+   static RateLimitError(): Error {
+     return new RateLimitError();
+@@ -733,7 +736,9 @@ export class Worker<
+         job = await asyncFifoQueue.fetch();
+       } while (!job && asyncFifoQueue.numQueued() > 0);
+ 
+-      if (job) {
++      // close() may have given up on this loop while it was fetching. The job
++      // is then left to the stalled checker.
++      if (job && !this.closed) {
+         const token = job.token;
+         asyncFifoQueue.add(
+           this.processJob(
+@@ -1047,6 +1052,19 @@ export class Worker<
+     job: Job<DataType, ResultType, NameType, ProgressType>,
+     token: string,
+     fetchNextCallback = () => true,
++  ): Promise<void | Job<DataType, ResultType, NameType, ProgressType>> {
++    this.jobsInProgress++;
++    try {
++      return await this.processAndFinishJob(job, token, fetchNextCallback);
++    } finally {
++      this.jobsInProgress--;
++    }
++  }
++
++  private async processAndFinishJob(
++    job: Job<DataType, ResultType, NameType, ProgressType>,
++    token: string,
++    fetchNextCallback: () => boolean,
+   ): Promise<void | Job<DataType, ResultType, NameType, ProgressType>> {
+     const srcPropagationMetadata = job.opts?.telemetry?.metadata;
+ 
+@@ -1568,7 +1586,11 @@ export class Worker<
+     // bzpopmin call is still in flight when the main loop awaits its result.
+     if (this.mainLoopRunning) {
+       await this.backend.disconnectBlocking(true);
+-      await this.mainLoopRunning;
++      if (this.closing) {
++        await this.waitForMainLoopOnClose();
++      } else {
++        await this.mainLoopRunning;
++      }
+     } else {
+       reconnect = false;
+     }
+@@ -1576,6 +1598,21 @@ export class Worker<
+     reconnect && (await this.backend.reconnectBlocking());
+   }
+ 
++  /**
++   * The main loop may be waiting for the reply to a fetch, which never comes if
++   * the datastore stopped answering. Running jobs are always waited for, but
++   * with none left the loop is only given a limited time: closing the backend
++   * then ends the pending fetch.
++   */
++  private async waitForMainLoopOnClose(): Promise<void> {
++    const mainLoop = this.mainLoopRunning;
++    while (!(await settlesWithin(mainLoop, CLOSE_TIMEOUT_MS))) {
++      if (this.jobsInProgress === 0) {
++        return;
++      }
++    }
++  }
++
+   private async retryIfFailed<T>(
+     fn: () => Promise<T>,
+     opts: {
+diff --git a/src/utils/index.ts b/src/utils/index.ts
+index 2c1fb02..69aefe0 100644
+--- a/src/utils/index.ts
++++ b/src/utils/index.ts
+@@ -257,6 +257,33 @@ export const DELAY_TIME_5 = 5000;
+ 
+ export const DELAY_TIME_1 = 100;
+ 
++/**
++ * How long closing waits for the datastore to answer before giving up on it.
++ */
++export const CLOSE_TIMEOUT_MS = 5000;
++
++/**
++ * Waits for `promise` for at most `ms` milliseconds. Resolves to `true` if it
++ * resolved in time and to `false` otherwise, and rejects if it rejected in
++ * time. A later rejection is ignored.
++ */
++export async function settlesWithin(
++  promise: Promise<unknown>,
++  ms: number,
++): Promise<boolean> {
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  try {
++    return await Promise.race([
++      promise.then(() => true),
++      new Promise<boolean>(resolve => {
++        timer = setTimeout(() => resolve(false), ms);
++      }),
++    ]);
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
+ export function isNotConnectionError(error: Error): boolean {
+   if (error instanceof ConnectionClosedError) {
+     return false;
+diff --git a/tests/connection.test.ts b/tests/connection.test.ts
+index 613dd90..948d94b 100644
+--- a/tests/connection.test.ts
++++ b/tests/connection.test.ts
+@@ -22,7 +22,12 @@ import {
+   QueueBase,
+   FlowProducer,
+   RedisConnection,
++  QueueEventsProducer,
++  Relay,
++  createNodeRedisClient,
+ } from '../src/classes';
++import { AddressInfo, createServer, connect, Socket } from 'node:net';
++import { createClient } from 'redis';
+ import { randomUUID, removeAllQueueData } from '../src/utils';
+ import { MetricNames, TelemetryAttributes } from '../src/enums';
+ 
+@@ -1211,3 +1216,173 @@ describe('connection', () => {
+     await expect(queueFail.close()).resolves.toBeUndefined();
+   });
+ });
++
++describe('closing while the server does not answer', () => {
++  /**
++   * A TCP proxy in front of Redis. Once silenced it keeps the connections open
++   * but forwards nothing, like a hung host or a network dropping packets.
++   */
++  async function createSilenceableProxy() {
++    const sockets: Socket[] = [];
++    const clientSockets: Socket[] = [];
++    let silent = false;
++    const server = createServer(downstream => {
++      const upstream = connect(6379, process.env.REDIS_HOST || '127.0.0.1');
++      sockets.push(downstream, upstream);
++      clientSockets.push(downstream);
++      for (const [from, to] of [
++        [downstream, upstream],
++        [upstream, downstream],
++      ]) {
++        from.on('data', data => !silent && to.write(data));
++        from.on('error', () => to.destroy());
++        from.on('close', () => to.destroy());
++      }
++    });
++    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++
++    return {
++      connection: {
++        host: '127.0.0.1',
++        port: (server.address() as AddressInfo).port,
++      },
++      silence: () => (silent = true),
++      openSockets: () => clientSockets.filter(s => !s.destroyed).length,
++      stop: async () => {
++        sockets.forEach(socket => socket.destroy());
++        await new Promise(resolve => server.close(resolve));
++      },
++    };
++  }
++
++  let proxy: Awaited<ReturnType<typeof createSilenceableProxy>>;
++  let queueName: string;
++
++  beforeEach(async () => {
++    proxy = await createSilenceableProxy();
++    queueName = `test-${randomUUID()}`;
++  });
++
++  afterEach(async () => {
++    RedisConnection.clientFactory = undefined;
++    await proxy.stop();
++    const client = new IORedis();
++    await removeAllQueueData(client, queueName);
++  });
++
++  const closers = {
++    Queue: () => new Queue(queueName, { connection: proxy.connection }),
++    FlowProducer: () => new FlowProducer({ connection: proxy.connection }),
++    QueueEventsProducer: () =>
++      new QueueEventsProducer(queueName, { connection: proxy.connection }),
++    Worker: () =>
++      new Worker(queueName, async () => {}, { connection: proxy.connection }),
++  };
++
++  for (const [name, create] of Object.entries(closers)) {
++    it(`closes a ${name}`, { timeout: 30000 }, async () => {
++      const instance = create();
++      await instance.waitUntilReady();
++
++      proxy.silence();
++
++      await instance.close();
++    });
++  }
++
++  it('rejects the commands still waiting', { timeout: 30000 }, async () => {
++    const queue = new Queue(queueName, { connection: proxy.connection });
++    await queue.waitUntilReady();
++
++    proxy.silence();
++    const adding = expect(queue.add('test', {})).rejects.toThrow(
++      'Connection is closed',
++    );
++
++    await queue.close();
++    await adding;
++  });
++
++  it(
++    'closes a Worker stuck fetching the next job',
++    { timeout: 30000 },
++    async () => {
++      const worker = new Worker(queueName, async () => {}, {
++        connection: proxy.connection,
++        drainDelay: 1,
++      });
++      await worker.waitUntilReady();
++
++      proxy.silence();
++      // Long enough for the blocking wait to time out and a fetch to start
++      await new Promise(resolve => setTimeout(resolve, 4000));
++
++      await worker.close();
++    },
++  );
++
++  it(
++    'still waits for a running job longer than the close timeout',
++    { timeout: 30000 },
++    async () => {
++      const queue = new Queue(queueName, {
++        connection: { host: process.env.REDIS_HOST || '127.0.0.1' },
++      });
++      let finished = false;
++      let started: () => void;
++      const starting = new Promise<void>(resolve => (started = resolve));
++      const worker = new Worker(
++        queueName,
++        async () => {
++          started();
++          await new Promise(resolve => setTimeout(resolve, 7000));
++          finished = true;
++        },
++        { connection: { host: process.env.REDIS_HOST || '127.0.0.1' } },
++      );
++      await queue.add('test', {});
++      await starting;
++
++      await worker.close();
++      expect(finished).toBe(true);
++      expect(await queue.getCompletedCount()).toBe(1);
++      await queue.close();
++    },
++  );
++
++  it('closes a Relay', { timeout: 30000 }, async () => {
++    const relay = new Relay({
++      connection: proxy.connection,
++      namespace: queueName,
++    });
++    relay.on('error', () => {});
++    await relay.ready;
++
++    proxy.silence();
++
++    await relay.close();
++  });
++
++  it('releases the node-redis sockets', { timeout: 30000 }, async () => {
++    RedisConnection.clientFactory = () => {
++      const client = createClient({ socket: proxy.connection });
++      client.on('error', () => {});
++      client.connect().catch(() => {});
++      return createNodeRedisClient(client);
++    };
++    const worker = new Worker(queueName, async () => {}, {
++      connection: proxy.connection,
++      drainDelay: 1,
++    });
++    await worker.waitUntilReady();
++
++    proxy.silence();
++    // Long enough for the blocking connection to be reset and reconnecting
++    await new Promise(resolve => setTimeout(resolve, 4000));
++
++    await worker.close();
++    // Give the proxy time to see the sockets close
++    await new Promise(resolve => setTimeout(resolve, 100));
++    expect(proxy.openSockets()).toBe(0);
++  });
++});

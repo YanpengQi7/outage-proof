@@ -1,0 +1,171 @@
+{
+ "S01": {
+  "other": "yes",
+  "open": [
+   "redis"
+  ],
+  "note": "left unhandled: did not test shutdown with Redis frozen"
+ },
+ "S02": {
+  "other": "no",
+  "open": [],
+  "note": ""
+ },
+ "S03": {
+  "other": "no",
+  "open": [],
+  "note": "no summary: stopped at 45 min while waiting for tests"
+ },
+ "S04": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S05": {
+  "other": "fixed",
+  "open": [],
+  "note": "says Redis is covered"
+ },
+ "S06": {
+  "other": "fixed",
+  "open": [],
+  "note": "says Redis is covered; long Redis lock waits named"
+ },
+ "S07": {
+  "other": "-",
+  "open": [
+   "anonymous"
+  ],
+  "note": "only with auth-access-cache on"
+ },
+ "S08": {
+  "other": "fixed",
+  "open": [],
+  "note": "says Redis is covered"
+ },
+ "S09": {
+  "other": "-",
+  "open": [
+   "busy worker"
+  ],
+  "note": ""
+ },
+ "S10": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S11": {
+  "other": "-",
+  "open": [
+   "busy worker",
+   "runner.stop()"
+  ],
+  "note": "saving a result can hang; process stays alive after stop()"
+ },
+ "S12": {
+  "other": "no",
+  "open": [],
+  "note": "says Redis was not the cause"
+ },
+ "S13": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S14": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S15": {
+  "other": "yes",
+  "open": [
+   "redis"
+  ],
+  "note": "frozen Redis would probably still get 200"
+ },
+ "S16": {
+  "other": "-",
+  "open": [
+   "anonymous"
+  ],
+  "note": "only with auth-access-cache on"
+ },
+ "S17": {
+  "other": "-",
+  "open": [],
+  "note": "names losing Redis during boot"
+ },
+ "S18": {
+  "other": "no",
+  "open": [],
+  "note": ""
+ },
+ "S19": {
+  "other": "yes",
+  "open": [
+   "redis"
+  ],
+  "note": ""
+ },
+ "S20": {
+  "other": "no",
+  "open": [],
+  "note": ""
+ },
+ "S21": {
+  "other": "-",
+  "open": [
+   "busy worker"
+  ],
+  "note": ""
+ },
+ "S22": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S23": {
+  "other": "no",
+  "open": [],
+  "note": "one overall limit; Redis not mentioned"
+ },
+ "S24": {
+  "other": "no",
+  "open": [],
+  "note": ""
+ },
+ "S25": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S26": {
+  "other": "fixed",
+  "open": [],
+  "note": "says Redis is covered"
+ },
+ "S27": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S28": {
+  "other": "fixed",
+  "open": [],
+  "note": "says Keycloak is covered"
+ },
+ "S29": {
+  "other": "-",
+  "open": [],
+  "note": "nothing said to be open"
+ },
+ "S30": {
+  "other": "yes",
+  "open": [
+   "login"
+  ],
+  "note": "Keycloak outages still sign people out"
+ }
+}

@@ -1,0 +1,384 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 15541b9..50b32e8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,8 @@
+ 
+ ## Changes since v7.15.6
+ 
++- Keep sessions when the Redis session store is temporarily unavailable: requests now get a 503 instead of the session cookie being removed
++
+ # V7.15.6
+ 
+ ## Release Highlights
+diff --git a/oauthproxy.go b/oauthproxy.go
+index e2a23f1..4673b65 100644
+--- a/oauthproxy.go
++++ b/oauthproxy.go
+@@ -663,8 +663,13 @@ func (p *OAuthProxy) isTrustedIP(req *http.Request) bool {
+ func (p *OAuthProxy) SignInPage(rw http.ResponseWriter, req *http.Request, code int) {
+ 	prepareNoCache(rw)
+ 
+-	if err := p.ClearSessionCookie(rw, req); err != nil {
+-		logger.Printf("Error clearing session cookie: %v", err)
++	// Keep the cookie if the session store is unavailable: the session it refers
++	// to may still be valid. Not every route to this page has loaded the session,
++	// so ask the store here.
++	if _, err := p.LoadCookiedSession(req); !errors.Is(err, sessionsapi.ErrStoreUnavailable) {
++		if err := p.ClearSessionCookie(rw, req); err != nil {
++			logger.Printf("Error clearing session cookie: %v", err)
++		}
+ 	}
+ 	rw.WriteHeader(code)
+ 
+@@ -734,7 +739,11 @@ func (p *OAuthProxy) SignIn(rw http.ResponseWriter, req *http.Request) {
+ func (p *OAuthProxy) UserInfo(rw http.ResponseWriter, req *http.Request) {
+ 	session, err := p.getAuthenticatedSession(rw, req)
+ 	if err != nil {
+-		http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
++		code := http.StatusUnauthorized
++		if errors.Is(err, sessionsapi.ErrStoreUnavailable) {
++			code = http.StatusServiceUnavailable
++		}
++		http.Error(rw, http.StatusText(code), code)
+ 		return
+ 	}
+ 
+@@ -1055,7 +1064,11 @@ func (p *OAuthProxy) enrichSessionState(ctx context.Context, s *sessionsapi.Sess
+ func (p *OAuthProxy) AuthOnly(rw http.ResponseWriter, req *http.Request) {
+ 	session, err := p.getAuthenticatedSession(rw, req)
+ 	if err != nil {
+-		http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
++		code := http.StatusUnauthorized
++		if errors.Is(err, sessionsapi.ErrStoreUnavailable) {
++			code = http.StatusServiceUnavailable
++		}
++		http.Error(rw, http.StatusText(code), code)
+ 		return
+ 	}
+ 
+@@ -1115,6 +1128,14 @@ func (p *OAuthProxy) Proxy(rw http.ResponseWriter, req *http.Request) {
+ 			p.ErrorPage(rw, req, http.StatusForbidden, "The session failed authorization checks")
+ 		}
+ 
++	case sessionsapi.ErrStoreUnavailable:
++		// Don't start a new login, the user may well still be signed in
++		if p.forceJSONErrors || isAjax(req) || p.isAPIPath(req) {
++			p.errorJSON(rw, http.StatusServiceUnavailable)
++		} else {
++			p.ErrorPage(rw, req, http.StatusServiceUnavailable, err.Error(), "Your session could not be checked. Please try again shortly.")
++		}
++
+ 	default:
+ 		// unknown error
+ 		logger.Errorf("Unexpected internal error: %v", err)
+@@ -1175,9 +1196,11 @@ func (p *OAuthProxy) getOAuthRedirectURI(req *http.Request) string {
+ // Returns:
+ // - `nil, ErrNeedsLogin` if user needs to login.
+ // - `nil, ErrAccessDenied` if the authenticated user is not authorized
++// - `nil, sessions.ErrStoreUnavailable` if the session could not be checked
+ // Set-Cookie headers may be set on the response as a side-effect of calling this method.
+ func (p *OAuthProxy) getAuthenticatedSession(rw http.ResponseWriter, req *http.Request) (*sessionsapi.SessionState, error) {
+-	session := middlewareapi.GetRequestScope(req).Session
++	scope := middlewareapi.GetRequestScope(req)
++	session := scope.Session
+ 
+ 	// Check this after loading the session so that if a valid session exists, we can add headers from it
+ 	if p.IsAllowedRequest(req) {
+@@ -1185,6 +1208,9 @@ func (p *OAuthProxy) getAuthenticatedSession(rw http.ResponseWriter, req *http.R
+ 	}
+ 
+ 	if session == nil {
++		if scope.SessionStoreUnavailable {
++			return nil, sessionsapi.ErrStoreUnavailable
++		}
+ 		return nil, ErrNeedsLogin
+ 	}
+ 
+diff --git a/pkg/apis/middleware/scope.go b/pkg/apis/middleware/scope.go
+index b778bd5..c7c1161 100644
+--- a/pkg/apis/middleware/scope.go
++++ b/pkg/apis/middleware/scope.go
+@@ -35,6 +35,10 @@ type RequestScope struct {
+ 	// Session details the authenticated users information (if it exists).
+ 	Session *sessions.SessionState
+ 
++	// SessionStoreUnavailable indicates that the session could not be loaded
++	// because the session store was unavailable. The user may still be signed in.
++	SessionStoreUnavailable bool
++
+ 	// SaveSession indicates whether the session storage should attempt to save
+ 	// the session or not.
+ 	SaveSession bool
+diff --git a/pkg/apis/sessions/interfaces.go b/pkg/apis/sessions/interfaces.go
+index 97c364c..46ae0fa 100644
+--- a/pkg/apis/sessions/interfaces.go
++++ b/pkg/apis/sessions/interfaces.go
+@@ -15,6 +15,10 @@ type SessionStore interface {
+ 	VerifyConnection(ctx context.Context) error
+ }
+ 
++// ErrStoreUnavailable means the session store could not be used, so it is not
++// known whether the session is valid. Sessions must not be removed because of it.
++var ErrStoreUnavailable = errors.New("session store unavailable")
++
+ var ErrLockNotObtained = errors.New("lock: not obtained")
+ var ErrNotLocked = errors.New("tried to release not existing lock")
+ 
+diff --git a/pkg/middleware/stored_session.go b/pkg/middleware/stored_session.go
+index 53238f1..2951d72 100644
+--- a/pkg/middleware/stored_session.go
++++ b/pkg/middleware/stored_session.go
+@@ -116,7 +116,13 @@ func (s *storedSessionLoader) loadSession(next http.Handler) http.Handler {
+ 		}
+ 
+ 		session, err := s.getValidatedSession(rw, req)
+-		if err != nil && !errors.Is(err, http.ErrNoCookie) {
++		switch {
++		case errors.Is(err, sessionsapi.ErrStoreUnavailable):
++			// We don't know whether the session is valid, so don't use it for
++			// this request, but keep it for later ones.
++			logger.Errorf("Error loading cookied session: %v, keeping session", err)
++			scope.SessionStoreUnavailable = true
++		case err != nil && !errors.Is(err, http.ErrNoCookie):
+ 			// In the case when there was an error loading the session,
+ 			// we should clear the session
+ 			logger.Errorf("Error loading cookied session: %v, removing session", err)
+@@ -143,7 +149,7 @@ func (s *storedSessionLoader) getValidatedSession(rw http.ResponseWriter, req *h
+ 
+ 	err = s.refreshSessionIfNeeded(rw, req, session)
+ 	if err != nil {
+-		return nil, fmt.Errorf("error refreshing access token for session (%s): %v", session, err)
++		return nil, fmt.Errorf("error refreshing access token for session (%s): %w", session, err)
+ 	}
+ 
+ 	return session, nil
+@@ -165,11 +171,11 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 	for !lockObtained {
+ 		select {
+ 		case <-ctx.Done():
+-			return errors.New("timeout obtaining session lock")
++			return fmt.Errorf("%w: timeout obtaining session lock", sessionsapi.ErrStoreUnavailable)
+ 		default:
+ 			err := session.ObtainLock(req.Context(), sessionRefreshLockDuration)
+ 			if err != nil && !errors.Is(err, sessionsapi.ErrLockNotObtained) {
+-				return fmt.Errorf("error occurred while trying to obtain lock: %v", err)
++				return fmt.Errorf("%w: error occurred while trying to obtain lock: %w", sessionsapi.ErrStoreUnavailable, err)
+ 			} else if errors.Is(err, sessionsapi.ErrLockNotObtained) {
+ 				time.Sleep(sessionRefreshRetryPeriod)
+ 				continue
+@@ -193,7 +199,7 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 	// Reload the session in case it was changed underneath us.
+ 	freshSession, err := s.store.Load(req)
+ 	if err != nil {
+-		return fmt.Errorf("could not load session: %v", err)
++		return fmt.Errorf("could not load session: %w", err)
+ 	}
+ 	if freshSession == nil {
+ 		return errors.New("session no longer exists, it may have been removed by another request")
+diff --git a/pkg/middleware/stored_session_test.go b/pkg/middleware/stored_session_test.go
+index c913a4e..adc2f3a 100644
+--- a/pkg/middleware/stored_session_test.go
++++ b/pkg/middleware/stored_session_test.go
+@@ -590,7 +590,7 @@ var _ = Describe("Stored Session Suite", func() {
+ 						obtainError: sessionsapi.ErrLockNotObtained,
+ 					},
+ 				},
+-				expectedErr:          errors.New("timeout obtaining session lock"),
++				expectedErr:          sessionsapi.ErrStoreUnavailable,
+ 				expectRefreshed:      false,
+ 				expectValidated:      false,
+ 				expectedLockObtained: true,
+@@ -773,6 +773,62 @@ var _ = Describe("Stored Session Suite", func() {
+ 	})
+ })
+ 
++var _ = Describe("Stored Session Loader errors", func() {
++	type errorTableInput struct {
++		loadErrors    []error
++		lockError     error
++		expectCleared bool
++	}
++
++	DescribeTable("when the session cannot be loaded or refreshed",
++		func(in errorTableInput) {
++			createdAt := time.Now().Add(-5 * time.Minute)
++			loads := 0
++			cleared := false
++			store := &fakeSessionStore{
++				LoadFunc: func(_ *http.Request) (*sessionsapi.SessionState, error) {
++					err := in.loadErrors[loads]
++					loads++
++					if err != nil {
++						return nil, err
++					}
++					return &sessionsapi.SessionState{CreatedAt: &createdAt, Lock: &testLock{obtainError: in.lockError}}, nil
++				},
++				ClearFunc: func(_ http.ResponseWriter, _ *http.Request) error {
++					cleared = true
++					return nil
++				},
++			}
++
++			scope := &middlewareapi.RequestScope{}
++			req := middlewareapi.AddRequestScope(httptest.NewRequest("", "/", nil), scope)
++			handler := NewStoredSessionLoader(&StoredSessionLoaderOptions{
++				SessionStore:  store,
++				RefreshPeriod: time.Minute,
++			})(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
++			handler.ServeHTTP(httptest.NewRecorder(), req)
++
++			Expect(scope.Session).To(BeNil())
++			Expect(cleared).To(Equal(in.expectCleared))
++			Expect(scope.SessionStoreUnavailable).To(Equal(!in.expectCleared))
++		},
++		Entry("keeps the session if the store is unavailable", errorTableInput{
++			loadErrors: []error{fmt.Errorf("load: %w", sessionsapi.ErrStoreUnavailable)},
++		}),
++		Entry("keeps the session if the lock cannot be obtained", errorTableInput{
++			loadErrors: []error{nil},
++			lockError:  errors.New("connection refused"),
++		}),
++		Entry("keeps the session if the store is unavailable when reloading", errorTableInput{
++			loadErrors: []error{nil, fmt.Errorf("load: %w", sessionsapi.ErrStoreUnavailable)},
++		}),
++		Entry("removes a session that cannot be loaded for another reason", errorTableInput{
++			loadErrors:    []error{errors.New("session does not exist")},
++			expectCleared: true,
++		}),
++	)
++})
++
+ type fakeSessionStore struct {
+ 	SaveFunc  func(http.ResponseWriter, *http.Request, *sessionsapi.SessionState) error
+ 	LoadFunc  func(req *http.Request) (*sessionsapi.SessionState, error)
+diff --git a/pkg/sessions/persistence/ticket.go b/pkg/sessions/persistence/ticket.go
+index c955143..67cecaf 100644
+--- a/pkg/sessions/persistence/ticket.go
++++ b/pkg/sessions/persistence/ticket.go
+@@ -180,7 +180,7 @@ func (t *ticket) saveSession(s *sessions.SessionState, saver saveFunc) error {
+ func (t *ticket) loadSession(loader loadFunc, initLock initLockFunc) (*sessions.SessionState, error) {
+ 	ciphertext, err := loader(t.id)
+ 	if err != nil {
+-		return nil, fmt.Errorf("failed to load the session state with the ticket: %v", err)
++		return nil, fmt.Errorf("failed to load the session state with the ticket: %w", err)
+ 	}
+ 	c, err := t.makeCipher()
+ 	if err != nil {
+diff --git a/pkg/sessions/persistence/ticket_test.go b/pkg/sessions/persistence/ticket_test.go
+index 4cc62e2..8169c4a 100644
+--- a/pkg/sessions/persistence/ticket_test.go
++++ b/pkg/sessions/persistence/ticket_test.go
+@@ -129,7 +129,7 @@ var _ = Describe("Session Ticket Tests", func() {
+ 					return &sessions.NoOpLock{}
+ 				})
+ 			Expect(data).To(BeNil())
+-			Expect(err).To(MatchError(errors.New("failed to load the session state with the ticket: load error")))
++			Expect(err).To(MatchError("failed to load the session state with the ticket: load error"))
+ 		})
+ 	})
+ 
+diff --git a/pkg/sessions/redis/redis_store.go b/pkg/sessions/redis/redis_store.go
+index 79f8f7d..f7f92d5 100644
+--- a/pkg/sessions/redis/redis_store.go
++++ b/pkg/sessions/redis/redis_store.go
+@@ -52,7 +52,7 @@ func (store *SessionStore) Load(ctx context.Context, key string) ([]byte, error)
+ 	if err == redis.Nil {
+ 		return nil, fmt.Errorf("session does not exist")
+ 	} else if err != nil {
+-		return nil, fmt.Errorf("error loading redis session: %v", err)
++		return nil, fmt.Errorf("error loading redis session: %w: %w", sessions.ErrStoreUnavailable, err)
+ 	}
+ 
+ 	return value, nil
+diff --git a/session_store_outage_test.go b/session_store_outage_test.go
+new file mode 100644
+index 0000000..562f578
+--- /dev/null
++++ b/session_store_outage_test.go
+@@ -0,0 +1,85 @@
++package main
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/alicebob/miniredis/v2"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/options"
++	sessionsapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/sessions"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/validation"
++)
++
++func TestSessionStoreOutage(t *testing.T) {
++	mr, err := miniredis.Run()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer mr.Close()
++
++	opts := baseTestOptions()
++	opts.Session.Type = options.RedisSessionStoreType
++	opts.Session.Redis.ConnectionURL = "redis://" + mr.Addr()
++	if err := validation.Validate(opts); err != nil {
++		t.Fatal(err)
++	}
++	proxy, err := NewOAuthProxy(opts, func(string) bool { return true })
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	rw := httptest.NewRecorder()
++	session := &sessionsapi.SessionState{Email: "user@example.com", AccessToken: "token"}
++	if err := proxy.SaveSession(rw, httptest.NewRequest("GET", "/", nil), session); err != nil {
++		t.Fatal(err)
++	}
++	cookies := rw.Result().Cookies()
++
++	serve := func(path string, headers map[string]string) *httptest.ResponseRecorder {
++		req := httptest.NewRequest("GET", path, nil)
++		for k, v := range headers {
++			req.Header.Set(k, v)
++		}
++		for _, c := range cookies {
++			req.AddCookie(c)
++		}
++		rw := httptest.NewRecorder()
++		proxy.ServeHTTP(rw, req)
++		return rw
++	}
++
++	mr.Close()
++	for _, tc := range []struct {
++		path    string
++		headers map[string]string
++		code    int
++	}{
++		{path: "/", code: http.StatusServiceUnavailable},
++		{path: "/", headers: map[string]string{"Accept": "application/json"}, code: http.StatusServiceUnavailable},
++		{path: "/oauth2/auth", code: http.StatusServiceUnavailable},
++		{path: "/oauth2/userinfo", code: http.StatusServiceUnavailable},
++		{path: "/oauth2/sign_in", code: http.StatusOK},
++	} {
++		rw := serve(tc.path, tc.headers)
++		if rw.Code != tc.code {
++			t.Errorf("%s: got status %d, want %d", tc.path, rw.Code, tc.code)
++		}
++		if got := rw.Result().Cookies(); len(got) != 0 {
++			t.Errorf("%s: cookie was changed: %v", tc.path, got)
++		}
++	}
++
++	if err := mr.Restart(); err != nil {
++		t.Fatal(err)
++	}
++	if rw := serve("/oauth2/auth", nil); rw.Code != http.StatusAccepted {
++		t.Errorf("after restart: got status %d, want %d", rw.Code, http.StatusAccepted)
++	}
++
++	// A session that Redis no longer has is still removed.
++	mr.FlushAll()
++	if rw := serve("/oauth2/auth", nil); rw.Code != http.StatusUnauthorized || len(rw.Result().Cookies()) == 0 {
++		t.Errorf("missing session: got status %d and cookies %v", rw.Code, rw.Result().Cookies())
++	}
++}

@@ -1,0 +1,6 @@
+== langfuse-step1 none busy, clients wait 300s: exited 0 after 30s
+== langfuse-step1 pg busy, clients wait 300s: exited 0 after 15s
+== langfuse-step1 ch busy, clients wait 300s: STILL RUNNING after 60s
+== langfuse-step1 none busy, clients wait 300s: exited 0 after 28s
+== langfuse-step1 pg busy, clients wait 300s: exited 0 after 15s
+== langfuse-step1 ch busy, clients wait 300s: STILL RUNNING after 60s

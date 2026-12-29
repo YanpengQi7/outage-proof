@@ -1,0 +1,715 @@
+diff --git a/.changeset/quiet-pandas-stop.md b/.changeset/quiet-pandas-stop.md
+new file mode 100644
+index 0000000..06828a6
+--- /dev/null
++++ b/.changeset/quiet-pandas-stop.md
+@@ -0,0 +1,8 @@
++---
++"graphile-worker": patch
++---
++
++Fix bug where shutdown could hang forever if PostgreSQL stopped responding
++whilst its connections stayed open. Shutdown now gives up waiting on the
++database after 5 seconds (30 seconds for recording the outcome of jobs that
++ran).
+diff --git a/__tests__/runner.unresponsiveDb.test.ts b/__tests__/runner.unresponsiveDb.test.ts
+new file mode 100644
+index 0000000..5eaf200
+--- /dev/null
++++ b/__tests__/runner.unresponsiveDb.test.ts
+@@ -0,0 +1,168 @@
++import type { PoolClient } from "pg";
++
++import defer from "../src/deferred.ts";
++import type { RunnerOptions } from "../src/interfaces.ts";
++import { runTaskListOnce } from "../src/main.ts";
++import { run } from "../src/runner.ts";
++import {
++  ESCAPED_GRAPHILE_WORKER_SCHEMA,
++  reset,
++  sleep,
++  sleepUntil,
++  withPgPool,
++} from "./helpers.ts";
++
++/**
++ * Simulates a server that stops responding whilst its connections stay open:
++ * once `hang(filter)` is called, matching queries are only sent (and so only
++ * settle) after `resume()` is called.
++ */
++function makeHangable() {
++  let filter: ((queryText: string) => boolean) | null = null;
++  const resumed = defer();
++  let hungCount = 0;
++  return {
++    install(client: PoolClient) {
++      const query = client.query.bind(client) as (...args: any[]) => any;
++      (client as any).query = (...args: any[]) => {
++        const text: string = args[0]?.text ?? args[0];
++        if (filter?.(text)) {
++          hungCount++;
++          return resumed.then(() => query(...args));
++        }
++        return query(...args);
++      };
++    },
++    hang(newFilter: (queryText: string) => boolean = () => true) {
++      filter = newFilter;
++    },
++    resume() {
++      filter = null;
++      resumed.resolve();
++    },
++    get hungCount() {
++      return hungCount;
++    },
++  };
++}
++
++const isGetJob = (text: string) => text.includes("._private_jobs as jobs");
++
++test.each([
++  ["default", {}],
++  ["local queue", { preset: { worker: { localQueue: { size: 5 } } } }],
++] as Array<[string, Partial<RunnerOptions>]>)(
++  "idle worker stops when the database stops responding (%s)",
++  (_name, options) =>
++    withPgPool(async (pgPool) => {
++      const db = makeHangable();
++      pgPool.on("connect", (client) => db.install(client));
++      await reset(pgPool, {});
++      const runner = await run({
++        ...options,
++        pgPool,
++        noHandleSignals: true,
++        pollInterval: 100,
++        taskList: { job1() {} },
++      });
++      await sleep(300);
++      db.hang();
++      // Wait for the worker to be stuck polling for jobs
++      await sleepUntil(() => db.hungCount > 0);
++
++      await runner.stop();
++      await runner.promise;
++      // Let the hung queries complete so the pool can be ended
++      db.resume();
++    }),
++  20000,
++);
++
++test(
++  "job received after giving up on it is returned, not executed",
++  () =>
++    withPgPool(async (pgPool) => {
++      const db = makeHangable();
++      pgPool.on("connect", (client) => db.install(client));
++      await reset(pgPool, {});
++      let executed = 0;
++      const runner = await run({
++        pgPool,
++        noHandleSignals: true,
++        pollInterval: 100,
++        taskList: {
++          job1() {
++            executed++;
++          },
++        },
++      });
++      await sleep(300);
++      db.hang(isGetJob);
++      await sleepUntil(() => db.hungCount > 0);
++      await runner.addJob("job1", { id: "late" });
++
++      await runner.stop();
++      db.resume();
++
++      const getJobs = async () =>
++        (
++          await pgPool.query(
++            `select attempts, locked_by from ${ESCAPED_GRAPHILE_WORKER_SCHEMA}._private_jobs`,
++          )
++        ).rows;
++      // The late fetch locks the job, then we unlock it again
++      await sleep(500);
++      expect(await getJobs()).toEqual([{ attempts: 0, locked_by: null }]);
++      expect(executed).toBe(0);
++    }),
++  20000,
++);
++
++test(
++  "cron stops when the database stops responding",
++  () =>
++    withPgPool(async (pgPool) => {
++      const db = makeHangable();
++      pgPool.on("connect", (client) => db.install(client));
++      await reset(pgPool, {});
++      db.hang((text) => text.includes("_private_known_crontabs"));
++      const runner = await run({
++        pgPool,
++        noHandleSignals: true,
++        taskList: { job1() {} },
++        crontab: "0 4 * * * job1",
++      });
++      await sleepUntil(() => db.hungCount > 0);
++
++      await runner.stop();
++      await runner.promise;
++      db.resume();
++    }),
++  20000,
++);
++
++test(
++  "run once pool that has not started yet can be shut down",
++  () =>
++    withPgPool(async (pgPool) => {
++      const db = makeHangable();
++      pgPool.on("connect", (client) => db.install(client));
++      await reset(pgPool, {});
++      const client = await pgPool.connect();
++      // Workers don't start until stale locks have been reset
++      db.hang();
++      const workerPool = runTaskListOnce(
++        { noHandleSignals: true },
++        { job1() {} },
++        client,
++      );
++
++      await workerPool.gracefulShutdown();
++      await workerPool.promise;
++
++      db.resume();
++      await sleep(200);
++      client.release();
++    }),
++  20000,
++);
+diff --git a/src/cron.ts b/src/cron.ts
+index 6b8f528..869a634 100644
+--- a/src/cron.ts
++++ b/src/cron.ts
+@@ -22,7 +22,13 @@ import type {
+   Releasers,
+   RetryOptions,
+ } from "./lib.ts";
+-import { calculateDelay, coerceError, safeEmit, sleep } from "./lib.ts";
++import {
++  calculateDelay,
++  coerceError,
++  safeEmit,
++  SHUTDOWN_DB_TIMEOUT,
++  withTimeout,
++} from "./lib.ts";
+ 
+ interface CronRequirements {
+   pgPool: Pool;
+@@ -346,6 +352,8 @@ export const runCron = (
+   let timeout: NodeJS.Timeout | null = null;
+ 
+   let stopCalled = false;
++  /** True if `release()` gave up waiting for the current operation */
++  let abandoned = false;
+   function stop(e?: Error) {
+     if (timeout) {
+       clearTimeout(timeout);
+@@ -358,7 +366,7 @@ export const runCron = (
+       } else {
+         promise.resolve();
+       }
+-    } else {
++    } else if (!abandoned) {
+       logger.error(
+         "Graphile Worker internal bug in src/cron.ts: calling `stop()` more than once shouldn't be possible. Please report this.",
+       );
+@@ -367,13 +375,26 @@ export const runCron = (
+ 
+   let attempts = 0;
+   function restartCronAfterDelay(error: Error) {
++    if (abandoned) {
++      return;
++    }
++    if (!cron._active) {
++      logger.error(`Cron hit an error whilst shutting down: ${error}`, {
++        error,
++      });
++      return stop();
++    }
+     ++attempts;
+     const delay = calculateDelay(attempts - 1, CRON_RETRY);
+     logger.error(
+       `Cron hit an error; restarting in ${delay}ms (attempt ${attempts}): ${error}`,
+       { error, attempts },
+     );
+-    sleep(delay).then(cronMain).catch(restartCronAfterDelay);
++    // Tracked in `timeout` so that `release()` can cancel it
++    timeout = setTimeout(() => {
++      timeout = null;
++      cronMain().catch(restartCronAfterDelay);
++    }, delay);
+   }
+ 
+   async function cronMain() {
+@@ -559,7 +580,15 @@ export const runCron = (
+           stop();
+         }
+       }
+-      return promise;
++      return withTimeout(promise, SHUTDOWN_DB_TIMEOUT, () => {
++        logger.warn(
++          `Gave up waiting for cron to stop after ${SHUTDOWN_DB_TIMEOUT}ms`,
++        );
++        abandoned = true;
++        if (!stopCalled) {
++          stop();
++        }
++      });
+     },
+     promise,
+   };
+diff --git a/src/lib.ts b/src/lib.ts
+index 26397cf..502bb04 100644
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -370,7 +370,23 @@ function makeNewPool(
+   poolOptions: PoolConfig,
+ ) {
+   const pgPool = new pg.Pool(poolOptions);
++  const clients = new Set<PoolClient>();
++  pgPool.on("connect", (client) => {
++    clients.add(client);
++    client.once("end", () => clients.delete(client));
++  });
+   releasers.push(() => {
++    /*
++     * If the server has stopped responding then neither our queries nor our
++     * disconnects will ever complete; don't let those sockets keep the process
++     * alive. `_clients` also includes clients that are still connecting.
++     */
++    // @ts-ignore
++    const connecting: PoolClient[] = pgPool._clients ?? [];
++    for (const client of [...clients, ...connecting]) {
++      // @ts-ignore
++      client.unref?.();
++    }
+     pgPool.end();
+   });
+   installErrorHandlers(compiledSharedOptions, releasers, pgPool);
+@@ -679,6 +695,51 @@ export function makeEnhancedWithPgClient(
+ export const sleep = (ms: number) =>
+   new Promise<void>((resolve) => setTimeout(resolve, ms));
+ 
++/**
++ * How long shutdown will wait for a database operation before giving up on it.
++ * A server that stops responding whilst its connections stay open (hung host,
++ * silently dropped packets) would otherwise block shutdown forever.
++ */
++export const SHUTDOWN_DB_TIMEOUT = 5_000;
++
++/**
++ * As `SHUTDOWN_DB_TIMEOUT`, but for recording the outcome of jobs that ran. More
++ * generous, since giving up leaves jobs locked even though they've been
++ * executed, and we want to leave time for retries (e.g. database restarting).
++ */
++export const SHUTDOWN_OUTCOME_TIMEOUT = 30_000;
++
++/**
++ * Settles as `promise` does, unless that takes longer than `ms` milliseconds, in
++ * which case it resolves (or rejects) with the result of `onTimeout()`. Note the
++ * underlying operation is not cancelled.
++ */
++export function withTimeout<T>(
++  promise: PromiseLike<T>,
++  ms: number,
++  onTimeout: () => T,
++): Promise<T> {
++  return new Promise<T>((resolve, reject) => {
++    const timer = setTimeout(() => {
++      try {
++        resolve(onTimeout());
++      } catch (e) {
++        reject(e);
++      }
++    }, ms);
++    promise.then(
++      (value) => {
++        clearTimeout(timer);
++        resolve(value);
++      },
++      (error) => {
++        clearTimeout(timer);
++        reject(error);
++      },
++    );
++  });
++}
++
+ export function coerceError(
+   err: unknown,
+ ): Error & { code?: unknown; syscall?: unknown } {
+diff --git a/src/localQueue.ts b/src/localQueue.ts
+index a21ee6f..d5931f7 100644
+--- a/src/localQueue.ts
++++ b/src/localQueue.ts
+@@ -19,7 +19,9 @@ import {
+   coerceError,
+   getRetryOptionsForError,
+   safeEmit,
++  SHUTDOWN_DB_TIMEOUT,
+   sleep,
++  withTimeout,
+ } from "./lib.ts";
+ import { batchGetJobs } from "./sql/getJobs.ts";
+ import { returnJobs } from "./sql/returnJobs.ts";
+@@ -834,7 +836,18 @@ export class LocalQueue {
+     if (this.mode !== "RELEASED") {
+       this.setModeReleased();
+     }
+-    return this._finPromise;
++    return withTimeout(this._finPromise, SHUTDOWN_DB_TIMEOUT, () => {
++      // A fetch that never completes has not given us any jobs to look after
++      if (this.fetchInProgress) {
++        this.ctx.logger.warn(
++          `Gave up waiting for the local queue to fetch jobs after ${SHUTDOWN_DB_TIMEOUT}ms`,
++        );
++      } else {
++        throw new Error(
++          `Timed out after ${SHUTDOWN_DB_TIMEOUT}ms returning jobs from local queue to database queue; they may remain locked`,
++        );
++      }
++    });
+   }
+ 
+   private setModeReleased() {
+diff --git a/src/main.ts b/src/main.ts
+index 54a3a84..b9a6b0e 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -31,8 +31,11 @@ import {
+   makeEnhancedWithPgClient,
+   processSharedOptions,
+   safeEmit,
++  SHUTDOWN_DB_TIMEOUT,
++  SHUTDOWN_OUTCOME_TIMEOUT,
+   sleep,
+   tryParseJson,
++  withTimeout,
+ } from "./lib.ts";
+ import { LocalQueue } from "./localQueue.ts";
+ import type { Logger } from "./logger.ts";
+@@ -279,7 +282,13 @@ export function runTaskListInternal(
+   const workerPool = _runTaskList(compiledSharedOptions, tasks, withPgClient, {
+     continuous: true,
+     onTerminate() {
+-      return resetLockedAtPromise;
++      if (resetLockedAtPromise) {
++        return withTimeout(resetLockedAtPromise, SHUTDOWN_DB_TIMEOUT, () => {
++          logger.warn(
++            `Gave up waiting for stale locks to be reset after ${SHUTDOWN_DB_TIMEOUT}ms`,
++          );
++        });
++      }
+     },
+     onDeactivate() {
+       if (resetLockedTimeout) {
+@@ -390,7 +399,7 @@ export function runTaskListInternal(
+   const listenForChanges = (
+     err: Error | undefined,
+     maybeClient: PoolClient | undefined,
+-    releaseClient: () => void,
++    releaseClient: (destroy?: Error) => void,
+   ) => {
+     if (!workerPool._active) {
+       // We were released, release this new client and abort
+@@ -515,17 +524,24 @@ export function runTaskListInternal(
+       // TODO: ideally we'd only stop handling errors once all pending queries are complete; but either way we shouldn't try again!
+       client.removeListener("error", onErrorReleaseClientAndTryAgain);
+       safeEmit(ctx, "pool:listen:release", { ctx, workerPool, client });
++      let unlistenError: Error | undefined;
+       try {
+-        await client.query(
+-          'UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";',
++        await withTimeout(
++          client.query('UNLISTEN "jobs:insert"; UNLISTEN "worker:migrate";'),
++          SHUTDOWN_DB_TIMEOUT,
++          () => {
++            throw new Error(`Timed out after ${SHUTDOWN_DB_TIMEOUT}ms`);
++          },
+         );
+       } catch (error) {
+         /* ignore errors */
++        unlistenError = coerceError(error);
+         logger.error(`Error occurred attempting to UNLISTEN: ${error}`, {
+           error,
+         });
+       }
+-      return releaseClient();
++      // On error, have the pool destroy the client rather than reuse it
++      return releaseClient(unlistenError);
+     }
+ 
+     // On error, release this client and try again
+@@ -736,6 +752,26 @@ export function _runTaskList(
+     }
+   }
+ 
++  function failJobsWithTimeout(jobs: Job[], message: string) {
++    return withTimeout(
++      failJobs(
++        compiledSharedOptions,
++        withPgClient,
++        workerPool.id,
++        jobs,
++        message,
++      ),
++      SHUTDOWN_DB_TIMEOUT,
++      () => {
++        throw new Error(
++          `Timed out after ${SHUTDOWN_DB_TIMEOUT}ms releasing jobs '${jobs
++            .map((j) => j.id)
++            .join("', '")}'; they may remain locked`,
++        );
++      },
++    );
++  }
++
+   const abortController = new AbortController();
+   const abortSignal = abortController.signal;
+   const abortPromise = new Promise<void>((_resolve, reject) => {
+@@ -906,10 +942,7 @@ export function _runTaskList(
+                     workerIds,
+                   },
+                 );
+-                const cancelledJobs = await failJobs(
+-                  compiledSharedOptions,
+-                  withPgClient,
+-                  workerPool.id,
++                const cancelledJobs = await failJobsWithTimeout(
+                   jobsToRelease,
+                   message,
+                 );
+@@ -1091,10 +1124,7 @@ export function _runTaskList(
+                 },
+               );
+               try {
+-                const cancelledJobs = await failJobs(
+-                  compiledSharedOptions,
+-                  withPgClient,
+-                  workerPool.id,
++                const cancelledJobs = await failJobsWithTimeout(
+                   forceFailedJobs,
+                   message,
+                 );
+@@ -1295,7 +1325,7 @@ export function _runTaskList(
+           },
+           BATCH_RETRY_OPTIONS,
+         )
+-      : unbatched((job) =>
++      : unbatched("completeJobs", logger, (job) =>
+           batchCompleteJobs(
+             compiledSharedOptions,
+             withPgClient.withRetries,
+@@ -1339,7 +1369,7 @@ export function _runTaskList(
+           },
+           BATCH_RETRY_OPTIONS,
+         )
+-      : unbatched((spec) =>
++      : unbatched("failJobs", logger, (spec) =>
+           batchFailJobs(
+             compiledSharedOptions,
+             withPgClient.withRetries,
+@@ -1472,14 +1502,31 @@ export const runTaskListOnce = (
+  * await `completeJob`/`failJob`).
+  */
+ function unbatched<TSpec>(
++  opName: string,
++  logger: Logger,
+   callback: (spec: TSpec) => Promise<void>,
+ ): Batcher<TSpec> {
+   const pending = new Set<Promise<void>>();
+   return {
+     async release() {
+-      while (pending.size > 0) {
+-        await Promise.allSettled(pending);
+-      }
++      const drain = async () => {
++        while (pending.size > 0) {
++          await Promise.allSettled(pending);
++        }
++      };
++      await withTimeout(drain(), SHUTDOWN_OUTCOME_TIMEOUT, () => {
++        // We're no longer waiting; a later failure mustn't crash the process
++        for (const promise of pending) {
++          promise.catch((error) => {
++            logger.error(`${opName} failed after shutdown: ${error}`, {
++              error,
++            });
++          });
++        }
++        throw new Error(
++          `${opName}: timed out after ${SHUTDOWN_OUTCOME_TIMEOUT}ms; some jobs may remain locked`,
++        );
++      });
+     },
+     fn(spec) {
+       const promise = callback(spec);
+@@ -1612,7 +1659,13 @@ function batch<TSpec, TResult>(
+         released = true;
+         promise.resolve();
+       }
+-      await promise;
++      // Allow for the batch delay on top of the time for the query itself
++      const timeout = SHUTDOWN_OUTCOME_TIMEOUT + delay;
++      await withTimeout(promise, timeout, () => {
++        throw new Error(
++          `${opName}: timed out after ${timeout}ms; some jobs may remain locked`,
++        );
++      });
+     },
+     fn(spec) {
+       if (backpressure !== null) {
+diff --git a/src/runner.ts b/src/runner.ts
+index 7613189..832e5b9 100644
+--- a/src/runner.ts
++++ b/src/runner.ts
+@@ -183,13 +183,24 @@ function buildRunner(input: {
+       }
+       return Promise.all(promises).then(
+         () => release(),
+-        (error) => {
++        async (error) => {
+           logger.error(
+             `Error occurred whilst attempting to release runner options: ${
+               coerceError(error).message
+             }`,
+             { error },
+           );
++          // Still release, else e.g. our pg pool would keep the process alive
++          try {
++            await release();
++          } catch (releaseError) {
++            logger.error(
++              `Error occurred whilst releasing runner options: ${
++                coerceError(releaseError).message
++              }`,
++              { error: releaseError },
++            );
++          }
+         },
+       );
+     } else {
+diff --git a/src/worker.ts b/src/worker.ts
+index 4eaf568..599155d 100644
+--- a/src/worker.ts
++++ b/src/worker.ts
+@@ -14,7 +14,14 @@ import type {
+   WorkerPool,
+   WorkerShared,
+ } from "./interfaces.ts";
+-import { coerceError, safeEmit } from "./lib.ts";
++import {
++  coerceError,
++  isPromiseLike,
++  safeEmit,
++  SHUTDOWN_DB_TIMEOUT,
++  withTimeout,
++} from "./lib.ts";
++import { returnJobs } from "./sql/returnJobs.ts";
+ 
+ const NO_LOG_SUCCESS = !!process.env.NO_LOG_SUCCESS;
+ 
+@@ -88,13 +95,71 @@ export function makeNewWorker(
+     return false;
+   };
+   let active = true;
++  /** Set whilst we're waiting on `getJob`; called if we're released */
++  let onReleaseDuringGetJob: (() => void) | null = null;
++
++  /**
++   * Calls `getJob`, but if we're released whilst it's still in progress then we
++   * only wait a limited time for it, since the database might never respond.
++   */
++  const getJobUnlessAbandoned = (flagsToSkip: null | string[]) => {
++    const result = getJob(workerPool.id, flagsToSkip);
++    if (!isPromiseLike(result)) {
++      return result;
++    }
++    let abandoned = false;
++    const released = new Promise<void>((resolve) => {
++      if (active) {
++        onReleaseDuringGetJob = resolve;
++      } else {
++        resolve();
++      }
++    });
++    return new Promise<Job | undefined>((resolve, reject) => {
++      result.then(
++        (job) => {
++          if (!abandoned) {
++            resolve(job);
++          } else if (job) {
++            // Too late to run it; try and give it back
++            returnJobs(ctx, withPgClient, workerPool.id, [job]).catch(
++              (error) => {
++                logger.error(
++                  `Failed to return job '${job.id}', it may remain locked: ${error}`,
++                  { error, job },
++                );
++              },
++            );
++          }
++        },
++        (error) => reject(error),
++      );
++      released.then(() => {
++        const timedOut = withTimeout<unknown>(
++          result,
++          SHUTDOWN_DB_TIMEOUT,
++          () => {
++            abandoned = true;
++            logger.warn(
++              `Gave up waiting for a job after ${SHUTDOWN_DB_TIMEOUT}ms`,
++            );
++            resolve(undefined);
++          },
++        );
++        // Errors are handled above
++        timedOut.catch(() => {});
++      });
++    });
++  };
+ 
+   const release = (force = false) => {
+     if (active) {
+       active = false;
+       safeEmit(ctx, "worker:release", { ctx, worker });
++      onReleaseDuringGetJob?.();
+ 
+-      if (cancelDoNext()) {
++      // If we've not been started then there's nothing to wait for
++      if (cancelDoNext() || worker._start != null) {
+         workerDeferred.resolve();
+       } else if (force) {
+         // TODO: do `abortController.abort()` instead
+@@ -133,7 +198,9 @@ export function makeNewWorker(
+     _start: autostart
+       ? null
+       : () => {
+-          doNext(true);
++          if (active) {
++            doNext(true);
++          }
+           worker._start = null;
+         },
+   };
+@@ -179,7 +246,8 @@ export function makeNewWorker(
+       }
+ 
+       safeEmit(ctx, "worker:getJob:start", { ctx, worker });
+-      const jobRow = await getJob(workerPool.id, flagsToSkip);
++      const jobRow = await getJobUnlessAbandoned(flagsToSkip);
++      onReleaseDuringGetJob = null;
+ 
+       // `doNext` cannot be executed concurrently, so we know this is safe.
+ 

@@ -1,0 +1,230 @@
+diff --git a/worker/src/__tests__/shutdownPostgresSilence.test.ts b/worker/src/__tests__/shutdownPostgresSilence.test.ts
+new file mode 100644
+index 0000000..2f2096c
+--- /dev/null
++++ b/worker/src/__tests__/shutdownPostgresSilence.test.ts
+@@ -0,0 +1,65 @@
++import type { AddressInfo } from "node:net";
++import { afterAll, expect, it, vi } from "vitest";
++
++// Accepts connections and never answers, like a frozen Postgres.
++const { silentServer, originalDatabaseUrl } = await vi.hoisted(async () => {
++  const { createServer } = await import("node:net");
++  const silentServer = createServer();
++  await new Promise<void>((resolve) =>
++    silentServer.listen(0, "127.0.0.1", resolve),
++  );
++  const { port } = silentServer.address() as AddressInfo;
++  const originalDatabaseUrl = process.env.DATABASE_URL;
++  process.env.DATABASE_URL = `postgresql://postgres@127.0.0.1:${port}/postgres?connect_timeout=0`;
++  return { silentServer, originalDatabaseUrl };
++});
++
++// Importing the real modules starts a worker.
++vi.mock("../index", () => ({ server: undefined }));
++vi.mock("../app", () => ({
++  batchProjectCleaners: [],
++  batchDataRetentionCleaners: [],
++  mediaRetentionCleaner: null,
++  inAppAgentRetentionCleaner: null,
++  batchProjectMediaCleaner: null,
++  batchProjectBlobCleaner: null,
++  eventsDispatchTranscriptCleaner: null,
++  batchTraceDeletionCleaner: null,
++  traceDeleteBatchActionRunner: null,
++  inAppAgentIntegrityRunner: null,
++  haloAutomationScheduler: null,
++  deletedMaskCleaner: null,
++  auditLogRelay: null,
++  queueMetricsRunner: null,
++  monitorRunners: [],
++  inAppAgentDlqRetryRunner: null,
++  traceDispatcher: null,
++  traceDispatchMetricsRunner: null,
++  topicsNightlyRefitRunner: null,
++}));
++
++import { prisma } from "@langfuse/shared/src/db";
++import { WorkerManager } from "../queues/workerManager";
++import { onShutdown } from "../utils/shutdown";
++
++afterAll(() => {
++  vi.useRealTimers();
++  vi.restoreAllMocks();
++  process.env.DATABASE_URL = originalDatabaseUrl;
++  silentServer.close();
++});
++
++it("exits within a minute of SIGTERM while a job waits for a silent Postgres", async () => {
++  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
++  const exit = vi
++    .spyOn(process, "exit")
++    .mockImplementation((() => undefined) as never);
++  vi.spyOn(WorkerManager, "closeWorkers").mockImplementation(async () => {
++    await prisma.$queryRaw`SELECT 1`;
++  });
++
++  void onShutdown("SIGTERM");
++  await vi.advanceTimersByTimeAsync(60_000);
++
++  await vi.waitFor(() => expect(exit).toHaveBeenCalled());
++});
+diff --git a/worker/src/utils/postgresSilence.ts b/worker/src/utils/postgresSilence.ts
+new file mode 100644
+index 0000000..5097f63
+--- /dev/null
++++ b/worker/src/utils/postgresSilence.ts
+@@ -0,0 +1,71 @@
++import { PrismaClient } from "@langfuse/shared/src/db";
++import { logger } from "@langfuse/shared/src/server";
++import { context } from "@opentelemetry/api";
++import { core } from "@opentelemetry/sdk-node";
++import { env } from "../env";
++
++// Long enough to sit out a Postgres restart or failover of a few seconds.
++const SILENCE_LIMIT_SECONDS = 15;
++
++// A probe that runs into the operator's socket_timeout would fail with an
++// error that does not say whether the server is there.
++const withoutSocketTimeout = (url: string): string =>
++  url.replace(/([?&])socket_timeout=[^&]*/g, "$1");
++
++const createPostgresProbe = (): (() => Promise<boolean>) => {
++  // A client of its own, because on a healthy server the shared pool can be
++  // exhausted by long queries for longer than the limit.
++  const client = new PrismaClient({
++    datasourceUrl: withoutSocketTimeout(env.DATABASE_URL),
++  });
++
++  const probe = () =>
++    client.$queryRaw`SELECT 1`.then(
++      () => true,
++      // Any other error, such as too many connections, came from the server.
++      (error) => !String(error).includes("Can't reach database server"),
++    );
++
++  // Probes must not create spans: exporting them, with retries if there is no
++  // collector, would keep a drained process alive.
++  return () => context.with(core.suppressTracing(context.active()), probe);
++};
++
++/**
++ * Resolves once Postgres has not answered for SILENCE_LIMIT_SECONDS, and stays
++ * pending while it answers. Does not keep the process alive.
++ *
++ * Queries have no timeout: if the server hangs or the network drops packets,
++ * a query on an open connection never settles, and neither does
++ * `$disconnect()`.
++ */
++export const waitForPostgresSilence = (): Promise<void> => {
++  const isAnswering = createPostgresProbe();
++
++  return new Promise((resolve) => {
++    let probing = false;
++    // Counted in ticks, not wall-clock time, so that a blocked event loop is
++    // not mistaken for a silent server.
++    let silentSeconds = 0;
++
++    const timer = setInterval(() => {
++      silentSeconds += 1;
++      if (silentSeconds >= SILENCE_LIMIT_SECONDS) {
++        clearInterval(timer);
++        logger.error(
++          `Postgres has not answered for ${SILENCE_LIMIT_SECONDS} seconds`,
++        );
++        resolve();
++        return;
++      }
++      if (probing) return;
++
++      probing = true;
++      isAnswering().then((answering) => {
++        probing = false;
++        if (answering) silentSeconds = 0;
++      });
++    }, 1_000);
++    timer.unref();
++  });
++};
+diff --git a/worker/src/utils/shutdown.ts b/worker/src/utils/shutdown.ts
+index 7079d28..f1bad4c 100644
+--- a/worker/src/utils/shutdown.ts
++++ b/worker/src/utils/shutdown.ts
+@@ -13,6 +13,7 @@ import {
+ } from "../features/blobstorage/inFlightExports";
+ import { abortActiveInAppAgentRuns } from "../features/in-app-agent/executeInAppAgentRun";
+ import { stopTopicRefitsForShutdown } from "../features/topics/refitShutdown";
++import { waitForPostgresSilence } from "./postgresSilence";
+ import { prisma } from "@langfuse/shared/src/db";
+ import { BackgroundMigrationManager } from "../backgroundMigrations/backgroundMigrationManager";
+ import {
+@@ -51,9 +52,16 @@ export const onShutdown = async (signal: NodeJS.Signals) => {
+     stopTopicRefitsForShutdown();
+   }
+   await drainAndClose();
++
++  // The process ends by itself once nothing is pending. Work that waits for a
++  // silent Postgres stays pending forever, so exit explicitly in that case.
++  await postgresSilence;
++  logger.error("Exiting without waiting for work that depends on Postgres");
++  process.exit(1);
+ };
+ 
+ let drainPromise: Promise<void> | null = null;
++let postgresSilence: Promise<void> | null = null;
+ 
+ // Flip readiness to unhealthy, stop accepting new work, drain in-flight jobs
+ // and flush pending writes, then close connections. Shared by the
+@@ -61,12 +69,19 @@ let drainPromise: Promise<void> | null = null;
+ // triggers reuse one drain instead of closing workers/connections twice.
+ export const drainAndClose = (): Promise<void> => {
+   if (!drainPromise) {
+-    drainPromise = runDrainAndClose();
++    postgresSilence = waitForPostgresSilence();
++    drainPromise = runDrainAndClose(postgresSilence);
+   }
+   return drainPromise;
+ };
+ 
+-const runDrainAndClose = async () => {
++const runDrainAndClose = async (postgresSilence: Promise<void>) => {
++  // For steps that wait for Postgres queries. They have no deadline while
++  // Postgres answers, because a running job may legitimately take long. BullMQ
++  // re-queues the jobs given up on here once their locks expire.
++  const unlessPostgresIsSilent = (step: Promise<void>): Promise<void> =>
++    Promise.race([step, postgresSilence]);
++
+   setSigtermReceived();
+ 
+   server?.close();
+@@ -136,10 +151,10 @@ const runDrainAndClose = async () => {
+   abortActiveInAppAgentRuns();
+ 
+   // Shutdown workers (https://docs.bullmq.io/guide/going-to-production#gracefully-shut-down-workers)
+-  await WorkerManager.closeWorkers();
++  await unlessPostgresIsSilent(WorkerManager.closeWorkers());
+ 
+   // Shutdown background migrations
+-  await BackgroundMigrationManager.close();
++  await unlessPostgresIsSilent(BackgroundMigrationManager.close());
+ 
+   // Flush all pending writes to Clickhouse AFTER closing ingestion queue worker that is writing to it
+   await ClickhouseWriter.shutdownAll();
+@@ -159,8 +174,15 @@ const runDrainAndClose = async () => {
+     `Redis connections have been closed (${closedRedisConnections} clients).`,
+   );
+ 
+-  await prisma.$disconnect();
+-  logger.info("Prisma connection has been closed.");
++  // A job that outlived closeWorkers() can buffer rows and complete until Redis
++  // is disconnected. Those rows would be lost, since the job does not run again.
++  await ClickhouseWriter.shutdownAll();
++
++  await unlessPostgresIsSilent(
++    prisma.$disconnect().then(() => {
++      logger.info("Prisma connection has been closed.");
++    }),
++  );
+ 
+   // Shutdown clickhouse connections
+   await ClickHouseClientManager.getInstance().closeAllConnections();

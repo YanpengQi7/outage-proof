@@ -1,0 +1,576 @@
+diff --git a/docs/internal/access-control-and-abuse.md b/docs/internal/access-control-and-abuse.md
+index ec09422..f57a960 100644
+--- a/docs/internal/access-control-and-abuse.md
++++ b/docs/internal/access-control-and-abuse.md
+@@ -249,9 +249,11 @@ sequenceDiagram
+     else Basic user:pass
+         MA->>UM: Authenticate name or primary e-mail, one bcrypt compare even if unknown
+     end
+-    alt failure
++    alt ErrUnauthenticated
+         MA->>L: AuthFailed, take one auth token
+         MA-->>C: 401 / 40101
++    else other error, e.g. database down
++        MA-->>C: 500 / 50001, no auth token taken
+     else success
+         opt token used
+             MA-)Q: EnqueueTokenUpdate LastAccess, LastOrigin
+@@ -263,7 +265,9 @@ sequenceDiagram
+ Then topic handlers are wrapped in `authorizeTopicRead` / `authorizeTopicWrite`
+ (`server/server_middleware.go`), which call `Authorize` for every topic in the path and return
+ `403` / `40301` on the first denial. `40101` means the credentials were rejected; an ACL denial is
+-`40301` for anonymous and authenticated users alike. Expired tokens are deleted by `pruneTokens`
++`40301` for anonymous and authenticated users alike. Only `ErrUnauthenticated` and `ErrUnauthorized`
++mean that; any other error from the user manager means the check itself failed (e.g. the database is
++down) and must be returned as is, which is a `500` / `50001`. Expired tokens are deleted by `pruneTokens`
+ (`server/server_manager.go`).
+ 
+ ### Access cache
+diff --git a/docs/internal/server-architecture.md b/docs/internal/server-architecture.md
+index ef254a0..58cc3dd 100644
+--- a/docs/internal/server-architecture.md
++++ b/docs/internal/server-architecture.md
+@@ -281,7 +281,7 @@ Middleware are `func(next handleFunc) handleFunc` (`server/server_middleware.go`
+ |---|---|
+ | `limitRequests` | Request bucket of the visitor, else 42901 (skipped for `visitor-request-limit-exempt-hosts`) |
+ | `limitRequestsWithTopic` | Resolves the topic, picks the rate visitor (UnifiedPush subscriber, if any), stores both in the context (`contextTopic`, `contextRateVisitor`), charges the rate visitor |
+-| `authorizeTopicRead` / `authorizeTopicWrite` | `userManager.Authorize` per topic in the path, else 40301; no-op without a user manager |
++| `authorizeTopicRead` / `authorizeTopicWrite` | `userManager.Authorize` per topic in the path, else 40301 (50001 if it cannot be checked); no-op without a user manager |
+ | `ensureUserManager`, `ensureUser`, `ensureAdmin` | 404 without a user manager, 401 without a user / admin |
+ | `ensureWebEnabled`, `ensureWebPushEnabled`, `ensureEmailsEnabled`, `ensureCallsEnabled`, `ensurePaymentsEnabled`, `ensureStripeCustomer` | Feature gates, mostly 404 |
+ | `withAccountSync` | On success, `publishSyncEventAsync` to the user's sync topic |
+@@ -861,7 +861,8 @@ flowchart TD
+     TK --> OK{"ok?"}
+     PW --> OK
+     OK -->|yes| UV["user visitor"]
+-    OK -->|no| E2["vip.AuthFailed, 401"]
++    OK -->|"ErrUnauthenticated"| E2["vip.AuthFailed, 401"]
++    OK -->|"other error, e.g. database down"| E3["500"]
+ ```
+ 
+ A visitor is returned in every branch. `Authenticate` burns a bcrypt compare against
+diff --git a/server/server.go b/server/server.go
+index ed73a4d..b65a6ea 100644
+--- a/server/server.go
++++ b/server/server.go
+@@ -2042,6 +2042,8 @@ func (s *Server) maybeSetRateVisitors(r *http.Request, v *visitor, topics []*top
+ 			if ownerUserID == "" {
+ 				if err := s.userManager.Authorize(v.User(), t.ID, user.PermissionWrite); err == nil {
+ 					writableRateTopics = append(writableRateTopics, t)
++				} else if !errors.Is(err, user.ErrUnauthorized) {
++					return err
+ 				}
+ 			} else if ownerUserID == v.MaybeUserID() {
+ 				writableRateTopics = append(writableRateTopics, t)
+diff --git a/server/server_account.go b/server/server_account.go
+index 21f4552..42060e7 100644
+--- a/server/server_account.go
++++ b/server/server_account.go
+@@ -700,9 +700,11 @@ func (s *Server) reauthenticateCurrentPassword(v *visitor, u *user.User, passwor
+ 	if d := v.AuthAllowed(); !d.OK {
+ 		return errHTTPTooManyRequestsLimitAuthFailure.WithLimitDecision(d)
+ 	}
+-	if _, err := s.userManager.Authenticate(u.Name, password); err != nil {
++	if _, err := s.userManager.Authenticate(u.Name, password); errors.Is(err, user.ErrUnauthenticated) {
+ 		v.AuthFailed()
+ 		return errHTTPBadRequestIncorrectPasswordConfirmation
++	} else if err != nil {
++		return err
+ 	}
+ 	return nil
+ }
+diff --git a/server/server_account_test.go b/server/server_account_test.go
+index b786454..551e048 100644
+--- a/server/server_account_test.go
++++ b/server/server_account_test.go
+@@ -554,6 +554,28 @@ func TestAccount_EmailHandlers_PasswordGuessThrottled(t *testing.T) {
+ 	})
+ }
+ 
++func TestAccount_ReauthenticateCurrentPassword_DatabaseDown(t *testing.T) {
++	forEachBackend(t, func(t *testing.T, databaseURL string) {
++		conf := newTestConfigWithAuthFile(t, databaseURL)
++		conf.VisitorAuthFailureLimitBurst = 1
++		s := newTestServer(t, conf)
++		require.Nil(t, s.userManager.AddUser("phil", "phil", user.RoleUser, false, false))
++		u, err := s.userManager.User("phil")
++		require.Nil(t, err)
++		v := s.visitor(netip.MustParseAddr("9.9.9.9"), u)
++		require.Nil(t, s.reauthenticateCurrentPassword(v, u, "phil"))
++
++		// The password is right, it just cannot be checked: a server error, and not an auth failure
++		require.Nil(t, s.userManager.Close())
++		for i := 0; i < 3; i++ {
++			err := s.reauthenticateCurrentPassword(v, u, "phil")
++			require.Error(t, err)
++			require.NotErrorAs(t, err, new(*errHTTP)) // Becomes an HTTP 500
++		}
++		require.True(t, v.AuthAllowed().OK)
++	})
++}
++
+ func TestAccount_ExtendToken(t *testing.T) {
+ 	forEachBackend(t, func(t *testing.T, databaseURL string) {
+ 		t.Parallel()
+diff --git a/server/server_admin.go b/server/server_admin.go
+index 4c16488..1f3f647 100644
+--- a/server/server_admin.go
++++ b/server/server_admin.go
+@@ -682,8 +682,10 @@ func (s *Server) authorizeSubscribed(v *visitor, topics []*topic) error {
+ 		return nil
+ 	}
+ 	for _, t := range topics {
+-		if err := s.userManager.Authorize(v.User(), t.ID, user.PermissionRead); err != nil {
++		if err := s.userManager.Authorize(v.User(), t.ID, user.PermissionRead); errors.Is(err, user.ErrUnauthorized) {
+ 			return errHTTPForbidden
++		} else if err != nil {
++			return err
+ 		}
+ 	}
+ 	return nil
+diff --git a/server/server_auth.go b/server/server_auth.go
+index 927b568..4ae8da9 100644
+--- a/server/server_auth.go
++++ b/server/server_auth.go
+@@ -3,6 +3,7 @@ package server
+ import (
+ 	"encoding/base64"
+ 	"errors"
++	"fmt"
+ 	"net/http"
+ 	"strings"
+ 	"time"
+@@ -18,6 +19,8 @@ import (
+ //     an IP-based visitor is returned
+ //   - If the header is set, authenticate will be called to check the username/password (Basic auth),
+ //     or the token (Bearer auth), and read the user from the database
++//   - If the credentials are wrong, errHTTPUnauthorized is returned; if they could not be checked
++//     (e.g. the database is down), it is the underlying error, which is an HTTP 500
+ //
+ // This function will ALWAYS return a visitor, even if an error occurs (e.g. unauthorized), so
+ // that subsequent logging calls still have a visitor context.
+@@ -42,10 +45,12 @@ func (s *Server) maybeAuthenticate(r *http.Request) (*http.Request, *visitor, er
+ 		return r, vip, errHTTPTooManyRequestsLimitAuthFailure.WithLimitDecision(d) // Always return visitor, even when error occurs!
+ 	}
+ 	u, err := s.authenticate(r, header)
+-	if err != nil {
++	if errors.Is(err, user.ErrUnauthenticated) {
+ 		vip.AuthFailed()
+ 		logr(r).Err(err).Debug("Authentication failed")
+ 		return r, vip, errHTTPUnauthorized // Always return visitor, even when error occurs!
++	} else if err != nil {
++		return r, vip, err // Not an auth failure: the credentials may be fine, so do not count it against the client
+ 	}
+ 	// Authentication with user was successful
+ 	return r, s.visitor(ip, u), nil
+@@ -85,11 +90,11 @@ func supportedAuthHeader(value string) bool {
+ 	return strings.HasPrefix(value, "basic ") || strings.HasPrefix(value, "bearer ")
+ }
+ 
+-func (s *Server) authenticateBasicAuth(r *http.Request, value string) (user *user.User, err error) {
++func (s *Server) authenticateBasicAuth(r *http.Request, value string) (*user.User, error) {
+ 	r.Header.Set("Authorization", value)
+ 	username, password, ok := r.BasicAuth()
+ 	if !ok {
+-		return nil, errors.New("invalid basic auth")
++		return nil, fmt.Errorf("invalid basic auth: %w", user.ErrUnauthenticated)
+ 	} else if username == "" {
+ 		return s.authenticateBearerAuth(r, password) // Treat password as token
+ 	}
+diff --git a/server/server_devices.go b/server/server_devices.go
+index 683b9c7..c94d695 100644
+--- a/server/server_devices.go
++++ b/server/server_devices.go
+@@ -102,12 +102,14 @@ func (s *Server) handleDeviceRegister(w http.ResponseWriter, r *http.Request, v
+ 		}
+ 		seen[t.Topic] = true
+ 		if s.userManager != nil {
+-			if err := s.userManager.Authorize(u, t.Topic, user.PermissionRead); err != nil {
++			if err := s.userManager.Authorize(u, t.Topic, user.PermissionRead); errors.Is(err, user.ErrUnauthorized) {
+ 				rejected = append(rejected, &apiDeviceRejectedTopic{
+ 					Topic: t.Topic,
+ 					Code:  errHTTPForbidden.Code,
+ 				})
+ 				continue
++			} else if err != nil {
++				return err // Not a rejection, the app would drop the topic
+ 			}
+ 		}
+ 		topics = append(topics, t.Topic)
+diff --git a/server/server_devices_test.go b/server/server_devices_test.go
+index aa3e126..0e93299 100644
+--- a/server/server_devices_test.go
++++ b/server/server_devices_test.go
+@@ -240,6 +240,21 @@ func TestServer_Devices_Delete(t *testing.T) {
+ 
+ // newTestServerWithDevices returns a server with a device registry on its user database, without a
+ // Firebase key; auth is configured, since the registry lives in the user schema
++func TestServer_Devices_AccessDatabaseDown(t *testing.T) {
++	// The app drops rejected topics, so a topic whose access cannot be checked must not be one
++	forEachBackend(t, func(t *testing.T, databaseURL string) {
++		conf := newTestConfig(t, databaseURL)
++		conf.AuthDefault = user.PermissionReadWrite
++		s := newTestServerWithDevices(t, conf)
++		body := `{"fid":"t1","platform":"ios","version":"1.9.0","topics":[{"topic":"news"}]}`
++		require.Equal(t, 200, request(t, s, "POST", "/v1/devices", body, nil).Code)
++
++		require.Nil(t, s.userManager.Close())
++		rr := request(t, s, "POST", "/v1/devices", body, nil)
++		require.Equal(t, 500, rr.Code)
++	})
++}
++
+ func newTestServerWithDevices(t *testing.T, conf *Config) *Server {
+ 	s := newTestServer(t, configureAuth(t, conf))
+ 	if s.db != nil {
+diff --git a/server/server_middleware.go b/server/server_middleware.go
+index 00fb092..d26775b 100644
+--- a/server/server_middleware.go
++++ b/server/server_middleware.go
+@@ -1,6 +1,7 @@
+ package server
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"math"
+ 	"net/http"
+@@ -196,9 +197,11 @@ func (s *Server) authorizeTopic(next handleFunc, perm user.Permission) handleFun
+ 		}
+ 		u := v.User()
+ 		for _, t := range topics {
+-			if err := s.userManager.Authorize(u, t.ID, perm); err != nil {
++			if err := s.userManager.Authorize(u, t.ID, perm); errors.Is(err, user.ErrUnauthorized) {
+ 				logvr(v, r).With(t).Err(err).Debug("Access to topic %s not authorized", t.ID)
+ 				return errHTTPForbidden.With(t)
++			} else if err != nil {
++				return err // Could not be checked, e.g. the database is down
+ 			}
+ 		}
+ 		return next(w, r, v)
+diff --git a/server/server_test.go b/server/server_test.go
+index dbf7610..4a3fb6d 100644
+--- a/server/server_test.go
++++ b/server/server_test.go
+@@ -1207,6 +1207,76 @@ func TestServer_Auth_Fail_Rate_Limiting(t *testing.T) {
+ 	})
+ }
+ 
++func TestServer_Auth_DatabaseDown(t *testing.T) {
++	// Without the database, no request can be checked. That is a server error, not a wrong credential
++	// or denied access, and it does not count against the client's auth failure limit.
++	forEachBackend(t, func(t *testing.T, databaseURL string) {
++		c := newTestConfigWithAuthFile(t, databaseURL)
++		c.AuthDefault = user.PermissionDenyAll
++		c.VisitorAuthFailureLimitBurst = 2
++		c.VisitorAuthFailureLimitReplenish = time.Hour
++		s := newTestServer(t, c)
++		require.Nil(t, s.userManager.AddUser("phil", "phil", user.RoleAdmin, false, false))
++		u, err := s.userManager.User("phil")
++		require.Nil(t, err)
++		token, err := s.userManager.CreateToken(u.ID, "", time.Now().Add(time.Hour), netip.IPv4Unspecified(), false)
++		require.Nil(t, err)
++		bearer := map[string]string{"Authorization": util.BearerAuth(token.Value)}
++		require.Equal(t, 200, request(t, s, "PUT", "/mytopic", "test", bearer).Code)
++
++		require.Nil(t, s.userManager.Close())
++		tests := []struct {
++			name    string
++			method  string
++			url     string
++			headers map[string]string
++		}{
++			{"publish with token", "PUT", "/mytopic", bearer},
++			{"publish with token as password", "PUT", "/mytopic", map[string]string{"Authorization": util.BasicAuth("", token.Value)}},
++			{"publish with password", "PUT", "/mytopic", map[string]string{"Authorization": util.BasicAuth("phil", "phil")}},
++			{"publish anonymously", "PUT", "/mytopic", nil},
++			{"poll with token", "GET", "/mytopic/json?poll=1", bearer},
++			{"poll anonymously", "GET", "/mytopic/json?poll=1", nil},
++			{"check topic access", "GET", "/mytopic/auth", bearer},
++			{"get account", "GET", "/v1/account", bearer},
++		}
++		for _, test := range tests {
++			rr := request(t, s, test.method, test.url, "", test.headers)
++			require.Equal(t, 500, rr.Code, test.name)
++			require.Equal(t, 50001, toHTTPError(t, rr.Body.String()).Code, test.name)
++		}
++
++		// What is wrong regardless of the database is still an auth failure, and still limited
++		malformed := map[string]string{"Authorization": util.BearerAuth("not-a-token")}
++		require.Equal(t, 401, request(t, s, "PUT", "/mytopic", "test", malformed).Code)
++		require.Equal(t, 401, request(t, s, "PUT", "/mytopic", "test", malformed).Code)
++		require.Equal(t, 429, request(t, s, "PUT", "/mytopic", "test", malformed).Code)
++	})
++}
++
++func TestServer_Auth_CredentialsNotStorable(t *testing.T) {
++	// PostgreSQL fails queries with these strings, but they are wrong credentials, not a server error
++	forEachBackend(t, func(t *testing.T, databaseURL string) {
++		c := newTestConfigWithAuthFile(t, databaseURL)
++		c.VisitorAuthFailureLimitBurst = 5
++		c.VisitorAuthFailureLimitReplenish = time.Hour
++		s := newTestServer(t, c)
++		headers := []string{
++			util.BasicAuth("ph\x00il", "phil"),
++			util.BasicAuth("ph\xffil", "phil"),
++			util.BasicAuth("", "tk_\x00"+strings.Repeat("a", 28)),
++			util.BearerAuth("tk_\xff" + strings.Repeat("a", 28)),
++			"Basic !!!",
++		}
++		for _, header := range headers {
++			rr := request(t, s, "PUT", "/mytopic", "test", map[string]string{"Authorization": header})
++			require.Equal(t, 401, rr.Code, header)
++		}
++		rr := request(t, s, "PUT", "/mytopic", "test", map[string]string{"Authorization": headers[0]})
++		require.Equal(t, 429, rr.Code) // All of them counted
++	})
++}
++
+ func TestServer_Auth_ViaQuery(t *testing.T) {
+ 	forEachBackend(t, func(t *testing.T, databaseURL string) {
+ 		c := newTestConfigWithAuthFile(t, databaseURL)
+diff --git a/server/server_webpush.go b/server/server_webpush.go
+index e6b7910..763ac08 100644
+--- a/server/server_webpush.go
++++ b/server/server_webpush.go
+@@ -107,9 +107,11 @@ func (s *Server) handleWebPushUpdate(w http.ResponseWriter, r *http.Request, v *
+ 	if s.userManager != nil {
+ 		u := v.User()
+ 		for _, t := range topics {
+-			if err := s.userManager.Authorize(u, t.ID, user.PermissionRead); err != nil {
++			if err := s.userManager.Authorize(u, t.ID, user.PermissionRead); errors.Is(err, user.ErrUnauthorized) {
+ 				logvr(v, r).With(t).Err(err).Debug("Access to topic %s not authorized", t.ID)
+ 				return errHTTPForbidden.With(t)
++			} else if err != nil {
++				return err
+ 			}
+ 		}
+ 	}
+diff --git a/server/server_webpush_test.go b/server/server_webpush_test.go
+index 668fc45..7ec8a1f 100644
+--- a/server/server_webpush_test.go
++++ b/server/server_webpush_test.go
+@@ -849,6 +849,23 @@ func requireSubscriptionCount(t *testing.T, s *Server, topic string, expectedLen
+ 	require.Len(t, subs, expectedLength)
+ }
+ 
++func TestServer_WebPush_AccessDatabaseDown(t *testing.T) {
++	forEachBackend(t, func(t *testing.T, databaseURL string) {
++		conf := configureAuth(t, newTestConfigWithWebPush(t, databaseURL))
++		conf.AuthDefault = user.PermissionReadWrite
++		s := newTestServer(t, conf)
++		body := payloadForTopics(t, []string{"test-topic"}, testWebPushEndpoint)
++		require.Equal(t, 200, request(t, s, "POST", "/v1/webpush", body, nil).Code)
++
++		// A topic name that PostgreSQL cannot look up is the client's mistake
++		notStorable := payloadForTopics(t, []string{"test\x00topic"}, testWebPushEndpoint)
++		require.Equal(t, 403, request(t, s, "POST", "/v1/webpush", notStorable, nil).Code)
++
++		require.Nil(t, s.userManager.Close())
++		require.Equal(t, 500, request(t, s, "POST", "/v1/webpush", body, nil).Code)
++	})
++}
++
+ func newTestConfigWithWebPush(t *testing.T, databaseURL string) *Config {
+ 	conf := newTestConfig(t, databaseURL)
+ 	privateKey, publicKey, err := webpush.GenerateVAPIDKeys()
+diff --git a/user/manager.go b/user/manager.go
+index a831eaf..f597be0 100644
+--- a/user/manager.go
++++ b/user/manager.go
+@@ -146,12 +146,17 @@ func (a *Manager) asyncExpiredMagicLinkReapLoop(interval time.Duration) {
+ // via userByNameOrEmail, so a user can log in with either their username or their primary
+ // email. The method returns in constant-ish time (one query, one bcrypt compare), regardless of
+ // whether the identifier exists or the password is correct or incorrect.
++//
++// Wrong credentials are ErrUnauthenticated. Any other error means that they could not be checked,
++// e.g. because the database is down, and says nothing about them.
+ func (a *Manager) Authenticate(identifier, password string) (*User, error) {
+ 	if identifier == Everyone {
+ 		return nil, ErrUnauthenticated
+ 	}
+ 	user, err := a.userByNameOrEmail(identifier)
+-	if err != nil {
++	if err != nil && !errors.Is(err, ErrUserNotFound) {
++		return nil, err
++	} else if err != nil {
+ 		log.Tag(tag).Field("user_name", identifier).Err(err).Trace("Authentication of user failed (1)")
+ 		bcrypt.CompareHashAndPassword([]byte(userAuthIntentionalSlowDownHash), []byte("intentional slow-down to avoid timing attacks"))
+ 		return nil, ErrUnauthenticated
+@@ -168,12 +173,17 @@ func (a *Manager) Authenticate(identifier, password string) (*User, error) {
+ 
+ // AuthenticateToken checks if the token exists and returns the associated User if it does.
+ // The method sets the User.Token value to the token that was used for authentication.
++//
++// An unknown or expired token is ErrUnauthenticated. Any other error means that the token could not
++// be checked, see Authenticate.
+ func (a *Manager) AuthenticateToken(token string) (*User, error) {
+ 	if len(token) != tokenLength {
+ 		return nil, ErrUnauthenticated
+ 	}
+ 	user, err := a.userByToken(token)
+-	if err != nil {
++	if err != nil && !errors.Is(err, ErrUserNotFound) {
++		return nil, err
++	} else if err != nil {
+ 		log.Tag(tag).Field("token", token).Err(err).Trace("Authentication of token failed")
+ 		return nil, ErrUnauthenticated
+ 	}
+@@ -486,6 +496,9 @@ func (a *Manager) UserByEmailOrUsername(identifier string) (*User, error) {
+ // on a password check, returning the username owner here never grants access to the email owner's
+ // account. Returns ErrUserNotFound if neither matches.
+ func (a *Manager) userByNameOrEmail(identifier string) (*User, error) {
++	if !validText(identifier) {
++		return nil, ErrUserNotFound
++	}
+ 	rows, err := a.db.Query(a.queries.selectUserByNameOrPrimaryEmail, identifier, identifier, identifier)
+ 	if err != nil {
+ 		return nil, err
+@@ -495,6 +508,9 @@ func (a *Manager) userByNameOrEmail(identifier string) (*User, error) {
+ 
+ // userByToken returns the user with the given token if it exists and is not expired, or ErrUserNotFound otherwise
+ func (a *Manager) userByToken(token string) (*User, error) {
++	if !validText(token) {
++		return nil, ErrUserNotFound
++	}
+ 	rows, err := a.db.Query(a.queries.selectUserByToken, token, time.Now().Unix())
+ 	if err != nil {
+ 		return nil, err
+@@ -566,6 +582,9 @@ func (a *Manager) UsersCount() (int64, error) {
+ func (a *Manager) readUser(rows *sql.Rows) (*User, error) {
+ 	defer rows.Close()
+ 	if !rows.Next() {
++		if err := rows.Err(); err != nil {
++			return nil, err
++		}
+ 		return nil, ErrUserNotFound
+ 	}
+ 	user, err := a.scanUser(rows)
+@@ -659,6 +678,9 @@ func (a *Manager) maybeHashPassword(password string, hashed bool) (string, error
+ 
+ // Authorize returns nil if the given user has access to the given topic using the desired
+ // permission. The user param may be nil to signal an anonymous user.
++//
++// Denied access is ErrUnauthorized. Any other error means that access could not be checked, e.g.
++// because the database is down.
+ func (a *Manager) Authorize(user *User, topic string, perm Permission) error {
+ 	if user != nil && user.Role == RoleAdmin {
+ 		return nil // Admin can do everything
+@@ -782,13 +804,16 @@ func (a *Manager) authorizeTopicAccess(usernameOrEveryone, topic string) (read,
+ 		read, write, found = a.accessCache.Lookup(usernameOrEveryone, topic)
+ 		return read, write, found, nil
+ 	}
++	if !validText(topic) {
++		return false, false, false, ErrUnauthorized
++	}
+ 	rows, err := a.db.ReadOnly().Query(a.queries.selectTopicPerms, Everyone, usernameOrEveryone, topic)
+ 	if err != nil {
+ 		return false, false, false, err
+ 	}
+ 	defer rows.Close()
+ 	if !rows.Next() {
+-		return false, false, false, nil
++		return false, false, false, rows.Err() // Without the error, a failed read would apply the default access
+ 	}
+ 	if err := rows.Scan(&read, &write); err != nil {
+ 		return false, false, false, err
+diff --git a/user/manager_test.go b/user/manager_test.go
+index be3a34e..4fd76cf 100644
+--- a/user/manager_test.go
++++ b/user/manager_test.go
+@@ -520,6 +520,50 @@ func TestManager_Reservations(t *testing.T) {
+ 	})
+ }
+ 
++func TestManager_DatabaseDown_NotAnAuthFailure(t *testing.T) {
++	forEachBackend(t, func(t *testing.T, newManager newManagerFunc) {
++		a := newTestManager(t, newManager, PermissionReadWrite)
++		require.Nil(t, a.AddUser("phil", "phil", RoleUser, false, false))
++		u, err := a.User("phil")
++		require.Nil(t, err)
++		token, err := a.CreateToken(u.ID, "", time.Now().Add(time.Hour), netip.IPv4Unspecified(), false)
++		require.Nil(t, err)
++		require.Nil(t, a.Close())
++
++		_, err = a.Authenticate("phil", "phil")
++		require.Error(t, err)
++		require.NotErrorIs(t, err, ErrUnauthenticated)
++		_, err = a.AuthenticateToken(token.Value)
++		require.Error(t, err)
++		require.NotErrorIs(t, err, ErrUnauthenticated)
++		err = a.Authorize(u, "mytopic", PermissionRead)
++		require.Error(t, err)
++		require.NotErrorIs(t, err, ErrUnauthorized)
++	})
++}
++
++func TestManager_ReadFailsWhileFetchingRows(t *testing.T) {
++	// SQLite reports a failed read (e.g. an I/O error) only when the first row is fetched, which looks
++	// like an empty result unless rows.Err is checked. abs() of the smallest integer fails like that.
++	a, err := newTestSQLiteManager(filepath.Join(t.TempDir(), "user.db"), "", &Config{
++		DefaultAccess: PermissionReadWrite,
++		BcryptCost:    bcrypt.MinCost,
++	})
++	require.Nil(t, err)
++	defer a.Close()
++	failing := "SELECT abs(-9223372036854775808), ?, ?, ?"
++	a.queries.selectUserByNameOrPrimaryEmail = failing
++	a.queries.selectUserByToken = "SELECT abs(-9223372036854775808), ?, ?"
++	a.queries.selectTopicPerms = failing
++
++	_, err = a.Authenticate("phil", "phil")
++	require.ErrorContains(t, err, "integer overflow")
++	_, err = a.AuthenticateToken(GenerateToken())
++	require.ErrorContains(t, err, "integer overflow")
++	err = a.Authorize(nil, "mytopic", PermissionRead)
++	require.ErrorContains(t, err, "integer overflow") // Not the default access, which would allow it
++}
++
+ func TestManager_AllowReservation_UnderscoreWildcard(t *testing.T) {
+ 	forEachBackend(t, func(t *testing.T, newManager newManagerFunc) {
+ 		a := newTestManager(t, newManager, PermissionDenyAll)
+diff --git a/user/types.go b/user/types.go
+index fa319b6..d6f7fc4 100644
+--- a/user/types.go
++++ b/user/types.go
+@@ -49,11 +49,13 @@ func (u *User) IsUser() bool {
+ type Auther interface {
+ 	// Authenticate checks a login identifier (username or verified primary email) and password
+ 	// and returns a user if correct. The method returns in constant-ish time, regardless of
+-	// whether the identifier exists or the password is correct or incorrect.
++	// whether the identifier exists or the password is correct or incorrect. Wrong credentials are
++	// ErrUnauthenticated; any other error means that they could not be checked.
+ 	Authenticate(identifier, password string) (*User, error)
+ 
+ 	// Authorize returns nil if the given user has access to the given topic using the desired
+-	// permission. The user param may be nil to signal an anonymous user.
++	// permission. The user param may be nil to signal an anonymous user. Denied access is
++	// ErrUnauthorized; any other error means that access could not be checked.
+ 	Authorize(user *User, topic string, perm Permission) error
+ }
+ 
+diff --git a/user/util.go b/user/util.go
+index 50d0c01..6a58dc7 100644
+--- a/user/util.go
++++ b/user/util.go
+@@ -6,6 +6,7 @@ import (
+ 	"encoding/hex"
+ 	"regexp"
+ 	"strings"
++	"unicode/utf8"
+ 
+ 	"golang.org/x/crypto/bcrypt"
+ 	"heckel.io/ntfy/v2/util"
+@@ -63,6 +64,12 @@ func ValidPasswordHash(hash string, minCost int) error {
+ 	return nil
+ }
+ 
++// validText returns true if the string can be stored in a text column. PostgreSQL fails any query with
++// other strings, which would make a client's bad input look like a problem with the database.
++func validText(s string) bool {
++	return utf8.ValidString(s) && !strings.Contains(s, "\x00")
++}
++
+ // ValidToken returns true if the given token matches the naming convention
+ func ValidToken(token string) bool {
+ 	return allowedTokenRegex.MatchString(token)

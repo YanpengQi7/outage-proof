@@ -1,0 +1,557 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 15541b9..8880699 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,8 @@
+ 
+ ## Changes since v7.15.6
+ 
++- fix: keep the session, and respond with 503 instead of asking the user to sign in again, when the session store or identity provider is temporarily unreachable
++
+ # V7.15.6
+ 
+ ## Release Highlights
+diff --git a/docs/docs/features/endpoints.md b/docs/docs/features/endpoints.md
+index f310e48..edaba1d 100644
+--- a/docs/docs/features/endpoints.md
++++ b/docs/docs/features/endpoints.md
+@@ -15,7 +15,7 @@ OAuth2 Proxy responds directly to the following endpoints. All other endpoints w
+ - /oauth2/start - a URL that will redirect to start the OAuth cycle
+ - /oauth2/callback - the URL used at the end of the OAuth cycle. The oauth app will be configured with this as the callback url.
+ - /oauth2/userinfo - the URL is used to return user's email from the session in JSON format.
+-- /oauth2/auth - only returns a 202 Accepted response or a 401 Unauthorized response; for use with the [Nginx `auth_request` directive](../configuration/integrations/nginx)
++- /oauth2/auth - only returns a 202 Accepted response or a 401 Unauthorized response (503 during a session store or identity provider outage); for use with the [Nginx `auth_request` directive](../configuration/integrations/nginx)
+ - /oauth2/static/\* - stylesheets and other dependencies used in the sign_in and error pages
+ 
+ ### Sign out
+@@ -54,7 +54,7 @@ X-Auth-Request-Redirect: https://my-oidc-provider.example.com/sign_out_page?id_t
+ 
+ ### Auth
+ 
+-This endpoint returns 202 Accepted response or a 401 Unauthorized response.
++This endpoint returns 202 Accepted response or a 401 Unauthorized response. If there is a session which cannot be checked at the moment, because the session store or the identity provider cannot be reached, it returns 503 Service Unavailable and keeps the session (nginx `auth_request` reports this to the client as a 500).
+ 
+ It can be configured using the following query parameters:
+ - `allowed_groups`: comma separated list of allowed groups
+diff --git a/oauthproxy.go b/oauthproxy.go
+index e2a23f1..fd7ceed 100644
+--- a/oauthproxy.go
++++ b/oauthproxy.go
+@@ -734,7 +734,8 @@ func (p *OAuthProxy) SignIn(rw http.ResponseWriter, req *http.Request) {
+ func (p *OAuthProxy) UserInfo(rw http.ResponseWriter, req *http.Request) {
+ 	session, err := p.getAuthenticatedSession(rw, req)
+ 	if err != nil {
+-		http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
++		code := authErrorStatus(err)
++		http.Error(rw, http.StatusText(code), code)
+ 		return
+ 	}
+ 
+@@ -1055,7 +1056,8 @@ func (p *OAuthProxy) enrichSessionState(ctx context.Context, s *sessionsapi.Sess
+ func (p *OAuthProxy) AuthOnly(rw http.ResponseWriter, req *http.Request) {
+ 	session, err := p.getAuthenticatedSession(rw, req)
+ 	if err != nil {
+-		http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
++		code := authErrorStatus(err)
++		http.Error(rw, http.StatusText(code), code)
+ 		return
+ 	}
+ 
+@@ -1115,6 +1117,14 @@ func (p *OAuthProxy) Proxy(rw http.ResponseWriter, req *http.Request) {
+ 			p.ErrorPage(rw, req, http.StatusForbidden, "The session failed authorization checks")
+ 		}
+ 
++	case sessionsapi.ErrUnavailable:
++		if p.forceJSONErrors || isAjax(req) || p.isAPIPath(req) {
++			p.errorJSON(rw, http.StatusServiceUnavailable)
++		} else {
++			p.ErrorPage(rw, req, http.StatusServiceUnavailable, err.Error(),
++				"Your session could not be checked. Please try again in a moment.")
++		}
++
+ 	default:
+ 		// unknown error
+ 		logger.Errorf("Unexpected internal error: %v", err)
+@@ -1171,13 +1181,26 @@ func (p *OAuthProxy) getOAuthRedirectURI(req *http.Request) string {
+ 	return rd.String()
+ }
+ 
++// authErrorStatus maps an error from getAuthenticatedSession to the status
++// returned by the endpoints that only report whether the user is authenticated.
++func authErrorStatus(err error) int {
++	if errors.Is(err, sessionsapi.ErrUnavailable) {
++		// Not a 401: clients respond to that by sending the user to sign in,
++		// which removes the session.
++		return http.StatusServiceUnavailable
++	}
++	return http.StatusUnauthorized
++}
++
+ // getAuthenticatedSession checks whether a user is authenticated and returns a session object and nil error if so
+ // Returns:
+ // - `nil, ErrNeedsLogin` if user needs to login.
+ // - `nil, ErrAccessDenied` if the authenticated user is not authorized
++// - `nil, sessionsapi.ErrUnavailable` if the session cannot be checked at the moment
+ // Set-Cookie headers may be set on the response as a side-effect of calling this method.
+ func (p *OAuthProxy) getAuthenticatedSession(rw http.ResponseWriter, req *http.Request) (*sessionsapi.SessionState, error) {
+-	session := middlewareapi.GetRequestScope(req).Session
++	scope := middlewareapi.GetRequestScope(req)
++	session := scope.Session
+ 
+ 	// Check this after loading the session so that if a valid session exists, we can add headers from it
+ 	if p.IsAllowedRequest(req) {
+@@ -1185,6 +1208,9 @@ func (p *OAuthProxy) getAuthenticatedSession(rw http.ResponseWriter, req *http.R
+ 	}
+ 
+ 	if session == nil {
++		if scope.SessionUnavailable {
++			return nil, sessionsapi.ErrUnavailable
++		}
+ 		return nil, ErrNeedsLogin
+ 	}
+ 
+diff --git a/outage_test.go b/outage_test.go
+new file mode 100644
+index 0000000..1217a0c
+--- /dev/null
++++ b/outage_test.go
+@@ -0,0 +1,39 @@
++package main
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	middlewareapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/middleware"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/options"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/validation"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// A session which cannot be checked must not send the user to the sign in page,
++// as that page removes the session.
++func TestSessionUnavailableDoesNotSignOut(t *testing.T) {
++	opts := baseTestOptions()
++	opts.UpstreamServers = options.UpstreamConfig{}
++	require.NoError(t, validation.Validate(opts))
++	proxy, err := NewOAuthProxy(opts, func(string) bool { return true })
++	require.NoError(t, err)
++
++	for name, handler := range map[string]http.HandlerFunc{
++		"proxy":    proxy.Proxy,
++		"auth":     proxy.AuthOnly,
++		"userinfo": proxy.UserInfo,
++	} {
++		t.Run(name, func(t *testing.T) {
++			req := middlewareapi.AddRequestScope(httptest.NewRequest("GET", "/", nil),
++				&middlewareapi.RequestScope{SessionUnavailable: true})
++			rw := httptest.NewRecorder()
++			handler(rw, req)
++
++			assert.Equal(t, http.StatusServiceUnavailable, rw.Code)
++			assert.Empty(t, rw.Header().Values("Set-Cookie"))
++		})
++	}
++}
+diff --git a/pkg/apis/middleware/scope.go b/pkg/apis/middleware/scope.go
+index b778bd5..5ea180b 100644
+--- a/pkg/apis/middleware/scope.go
++++ b/pkg/apis/middleware/scope.go
+@@ -35,6 +35,10 @@ type RequestScope struct {
+ 	// Session details the authenticated users information (if it exists).
+ 	Session *sessions.SessionState
+ 
++	// SessionUnavailable indicates that the request has a session which could
++	// not be loaded or checked because of a temporary failure.
++	SessionUnavailable bool
++
+ 	// SaveSession indicates whether the session storage should attempt to save
+ 	// the session or not.
+ 	SaveSession bool
+diff --git a/pkg/apis/sessions/interfaces.go b/pkg/apis/sessions/interfaces.go
+index 97c364c..7de9db6 100644
+--- a/pkg/apis/sessions/interfaces.go
++++ b/pkg/apis/sessions/interfaces.go
+@@ -18,6 +18,11 @@ type SessionStore interface {
+ var ErrLockNotObtained = errors.New("lock: not obtained")
+ var ErrNotLocked = errors.New("tried to release not existing lock")
+ 
++// ErrUnavailable means a session could not be loaded or checked because a
++// service it depends on could not be reached. The session may well still be
++// valid, so it must not be used for this request, but nor should it be removed.
++var ErrUnavailable = errors.New("session temporarily unavailable")
++
+ // Lock is an interface for controlling session locks
+ type Lock interface {
+ 	// Obtain obtains the lock on the distributed
+diff --git a/pkg/middleware/stored_session.go b/pkg/middleware/stored_session.go
+index 53238f1..a826095 100644
+--- a/pkg/middleware/stored_session.go
++++ b/pkg/middleware/stored_session.go
+@@ -12,6 +12,7 @@ import (
+ 	middlewareapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/middleware"
+ 	sessionsapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/sessions"
+ 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/logger"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/requests"
+ 	"github.com/oauth2-proxy/oauth2-proxy/v7/providers"
+ )
+ 
+@@ -32,6 +33,10 @@ const (
+ 	sessionRefreshRetryPeriod = 10 * time.Millisecond
+ )
+ 
++// errLockTimeout is returned when another request holds the session lock for
++// longer than we are prepared to wait.
++var errLockTimeout = errors.New("timeout obtaining session lock")
++
+ // isFatalRefreshError checks if a refresh error indicates a revoked or
+ // non-existent session that should be immediately invalidated.
+ // Fatal errors indicate the session is no longer valid at the provider level.
+@@ -116,7 +121,13 @@ func (s *storedSessionLoader) loadSession(next http.Handler) http.Handler {
+ 		}
+ 
+ 		session, err := s.getValidatedSession(rw, req)
+-		if err != nil && !errors.Is(err, http.ErrNoCookie) {
++		switch {
++		case errors.Is(err, sessionsapi.ErrUnavailable) || errors.Is(err, errLockTimeout):
++			// We could not tell whether the session is still valid, so leave it
++			// in place to be tried again on a later request.
++			logger.Errorf("Error loading cookied session: %v, keeping session", err)
++			scope.SessionUnavailable = true
++		case err != nil && !errors.Is(err, http.ErrNoCookie):
+ 			// In the case when there was an error loading the session,
+ 			// we should clear the session
+ 			logger.Errorf("Error loading cookied session: %v, removing session", err)
+@@ -143,7 +154,7 @@ func (s *storedSessionLoader) getValidatedSession(rw http.ResponseWriter, req *h
+ 
+ 	err = s.refreshSessionIfNeeded(rw, req, session)
+ 	if err != nil {
+-		return nil, fmt.Errorf("error refreshing access token for session (%s): %v", session, err)
++		return nil, fmt.Errorf("error refreshing access token for session (%s): %w", session, err)
+ 	}
+ 
+ 	return session, nil
+@@ -165,11 +176,11 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 	for !lockObtained {
+ 		select {
+ 		case <-ctx.Done():
+-			return errors.New("timeout obtaining session lock")
++			return errLockTimeout
+ 		default:
+ 			err := session.ObtainLock(req.Context(), sessionRefreshLockDuration)
+ 			if err != nil && !errors.Is(err, sessionsapi.ErrLockNotObtained) {
+-				return fmt.Errorf("error occurred while trying to obtain lock: %v", err)
++				return fmt.Errorf("%w: error occurred while trying to obtain lock: %v", sessionsapi.ErrUnavailable, err)
+ 			} else if errors.Is(err, sessionsapi.ErrLockNotObtained) {
+ 				time.Sleep(sessionRefreshRetryPeriod)
+ 				continue
+@@ -193,7 +204,7 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 	// Reload the session in case it was changed underneath us.
+ 	freshSession, err := s.store.Load(req)
+ 	if err != nil {
+-		return fmt.Errorf("could not load session: %v", err)
++		return fmt.Errorf("could not load session: %w", err)
+ 	}
+ 	if freshSession == nil {
+ 		return errors.New("session no longer exists, it may have been removed by another request")
+@@ -213,6 +224,11 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 		return nil
+ 	}
+ 
++	// Note any failure to reach the provider while refreshing or validating
++	ctx, providerOutage := requests.TrackOutages(req.Context())
++	req = req.WithContext(ctx)
++	previous := *session
++
+ 	// We are holding the lock and the session needs a refresh
+ 	logger.Printf("Refreshing session - User: %s; SessionAge: %s", session.User, session.Age())
+ 	if err := s.refreshSession(rw, req, session); err != nil {
+@@ -237,7 +253,32 @@ func (s *storedSessionLoader) refreshSessionIfNeeded(rw http.ResponseWriter, req
+ 	}
+ 
+ 	// Validate all sessions after any Redeem/Refresh operation (fail or success)
+-	return s.validateSession(req.Context(), session)
++	err = s.validateSession(req.Context(), session)
++	if err != nil && providerOutage() {
++		// A session that could not be refreshed or checked is not known to be
++		// invalid, even if it now looks expired.
++		s.resetRefreshTimer(rw, req, session, &previous)
++		return fmt.Errorf("%w: provider could not be reached: %v", sessionsapi.ErrUnavailable, err)
++	}
++	return err
++}
++
++// resetRefreshTimer undoes the update of `CreatedAt` for a session that was
++// saved without obtaining new tokens (as happens for providers that do not
++// implement refresh). Without this, a session that could not be validated would
++// not be checked again until another refresh period had passed.
++func (s *storedSessionLoader) resetRefreshTimer(rw http.ResponseWriter, req *http.Request, session, previous *sessionsapi.SessionState) {
++	if session.CreatedAt == previous.CreatedAt ||
++		session.AccessToken != previous.AccessToken ||
++		session.RefreshToken != previous.RefreshToken ||
++		session.IDToken != previous.IDToken {
++		return
++	}
++
++	session.CreatedAt = previous.CreatedAt
++	if err := s.store.Save(rw, req, session); err != nil {
++		logger.Errorf("error saving session: %v", err)
++	}
+ }
+ 
+ // needsRefresh determines whether we should attempt to refresh a session or not.
+diff --git a/pkg/middleware/stored_session_outage_test.go b/pkg/middleware/stored_session_outage_test.go
+new file mode 100644
+index 0000000..b5fd126
+--- /dev/null
++++ b/pkg/middleware/stored_session_outage_test.go
+@@ -0,0 +1,128 @@
++package middleware
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"time"
++
++	middlewareapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/middleware"
++	sessionsapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/sessions"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/requests"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/providers"
++	. "github.com/onsi/ginkgo/v2"
++	. "github.com/onsi/gomega"
++)
++
++var _ = Describe("Stored Session outages", func() {
++	type outageTableInput struct {
++		loadErr         error
++		lockErr         error
++		providerStatus  int // 0 means the provider cannot be reached
++		expired         bool
++		refreshCalls    bool // whether the provider implements refresh
++		expectCleared   bool
++		expectUnchecked bool
++	}
++
++	DescribeTable("when a session cannot be loaded or checked",
++		func(in outageTableInput) {
++			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
++				rw.WriteHeader(in.providerStatus)
++			}))
++			defer server.Close()
++			if in.providerStatus == 0 {
++				server.Close()
++			}
++			callProvider := func(ctx context.Context) bool {
++				result := requests.New(server.URL).WithContext(ctx).Do()
++				return result.Error() == nil && result.StatusCode() == http.StatusOK
++			}
++
++			created := time.Now().Add(-5 * time.Minute)
++			expires := time.Now().Add(5 * time.Minute)
++			if in.expired {
++				expires = time.Now().Add(-time.Minute)
++			}
++			stored := sessionsapi.SessionState{AccessToken: "token", CreatedAt: &created, ExpiresOn: &expires}
++
++			cleared := false
++			store := &fakeSessionStore{
++				LoadFunc: func(*http.Request) (*sessionsapi.SessionState, error) {
++					if in.loadErr != nil {
++						return nil, in.loadErr
++					}
++					session := stored
++					session.Lock = &testLock{obtainError: in.lockErr}
++					return &session, nil
++				},
++				SaveFunc: func(_ http.ResponseWriter, _ *http.Request, s *sessionsapi.SessionState) error {
++					stored = *s
++					return nil
++				},
++				ClearFunc: func(http.ResponseWriter, *http.Request) error {
++					cleared = true
++					return nil
++				},
++			}
++
++			handler := NewStoredSessionLoader(&StoredSessionLoaderOptions{
++				SessionStore:  store,
++				RefreshPeriod: time.Minute,
++				RefreshSession: func(ctx context.Context, _ *sessionsapi.SessionState) (bool, error) {
++					if !in.refreshCalls {
++						return false, providers.ErrNotImplemented
++					}
++					callProvider(ctx)
++					return false, errors.New("refresh failed")
++				},
++				ValidateSession: func(ctx context.Context, _ *sessionsapi.SessionState) bool {
++					return callProvider(ctx)
++				},
++			})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
++
++			scope := &middlewareapi.RequestScope{}
++			req := middlewareapi.AddRequestScope(httptest.NewRequest("", "/", nil), scope)
++			handler.ServeHTTP(httptest.NewRecorder(), req)
++
++			Expect(scope.Session).To(BeNil())
++			Expect(cleared).To(Equal(in.expectCleared))
++			Expect(scope.SessionUnavailable).To(Equal(in.expectUnchecked))
++			// The session must still be due for a check on the next request
++			Expect(stored.CreatedAt.Equal(created) || in.expectCleared).To(BeTrue())
++		},
++		Entry("the store is unavailable", outageTableInput{
++			loadErr:         fmt.Errorf("could not load: %w", sessionsapi.ErrUnavailable),
++			expectUnchecked: true,
++		}),
++		Entry("the session cannot be decoded", outageTableInput{
++			loadErr:       errors.New("invalid session"),
++			expectCleared: true,
++		}),
++		Entry("the lock cannot be obtained", outageTableInput{
++			lockErr:         errors.New("connection refused"),
++			expectUnchecked: true,
++		}),
++		Entry("the provider cannot be reached", outageTableInput{expectUnchecked: true}),
++		Entry("the provider returns a server error", outageTableInput{
++			providerStatus:  http.StatusServiceUnavailable,
++			expectUnchecked: true,
++		}),
++		Entry("an expired session cannot be refreshed", outageTableInput{
++			providerStatus:  http.StatusBadGateway,
++			refreshCalls:    true,
++			expired:         true,
++			expectUnchecked: true,
++		}),
++		Entry("the provider rejects the token", outageTableInput{
++			providerStatus: http.StatusUnauthorized,
++			expectCleared:  true,
++		}),
++		Entry("an expired session that needs no provider to reject it", outageTableInput{
++			expired:       true,
++			expectCleared: true,
++		}),
++	)
++})
+diff --git a/pkg/requests/http.go b/pkg/requests/http.go
+index c0035e0..734863f 100644
+--- a/pkg/requests/http.go
++++ b/pkg/requests/http.go
+@@ -14,7 +14,9 @@ type userAgentTransport struct {
+ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+ 	r := req.Clone(req.Context())
+ 	setDefaultUserAgent(r.Header, t.userAgent)
+-	return t.next.RoundTrip(r)
++	resp, err := t.next.RoundTrip(r)
++	reportOutageFromResponse(req.Context(), resp, err)
++	return resp, err
+ }
+ 
+ var DefaultHTTPClient = &http.Client{Transport: &userAgentTransport{
+diff --git a/pkg/requests/outage.go b/pkg/requests/outage.go
+new file mode 100644
+index 0000000..58149e1
+--- /dev/null
++++ b/pkg/requests/outage.go
+@@ -0,0 +1,35 @@
++package requests
++
++import (
++	"context"
++	"net/http"
++	"sync/atomic"
++)
++
++type outageKey struct{}
++
++// TrackOutages returns a context that records whether any request made with it
++// (through DefaultHTTPClient) failed to get an answer from the server: either
++// the request itself failed, or the server replied that it could not handle it.
++// The returned function reports whether that has happened.
++func TrackOutages(ctx context.Context) (context.Context, func() bool) {
++	outage := &atomic.Bool{}
++	return context.WithValue(ctx, outageKey{}, outage), outage.Load
++}
++
++// ReportOutage records an outage on a context created by TrackOutages.
++// It does nothing for any other context.
++func ReportOutage(ctx context.Context) {
++	if outage, ok := ctx.Value(outageKey{}).(*atomic.Bool); ok {
++		outage.Store(true)
++	}
++}
++
++// reportOutageFromResponse reports an outage if the round trip did not produce
++// a meaningful answer from the server.
++func reportOutageFromResponse(ctx context.Context, resp *http.Response, err error) {
++	if err != nil || resp.StatusCode >= http.StatusInternalServerError ||
++		resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
++		ReportOutage(ctx)
++	}
++}
+diff --git a/pkg/sessions/persistence/ticket.go b/pkg/sessions/persistence/ticket.go
+index c955143..67cecaf 100644
+--- a/pkg/sessions/persistence/ticket.go
++++ b/pkg/sessions/persistence/ticket.go
+@@ -180,7 +180,7 @@ func (t *ticket) saveSession(s *sessions.SessionState, saver saveFunc) error {
+ func (t *ticket) loadSession(loader loadFunc, initLock initLockFunc) (*sessions.SessionState, error) {
+ 	ciphertext, err := loader(t.id)
+ 	if err != nil {
+-		return nil, fmt.Errorf("failed to load the session state with the ticket: %v", err)
++		return nil, fmt.Errorf("failed to load the session state with the ticket: %w", err)
+ 	}
+ 	c, err := t.makeCipher()
+ 	if err != nil {
+diff --git a/pkg/sessions/persistence/ticket_test.go b/pkg/sessions/persistence/ticket_test.go
+index 4cc62e2..8169c4a 100644
+--- a/pkg/sessions/persistence/ticket_test.go
++++ b/pkg/sessions/persistence/ticket_test.go
+@@ -129,7 +129,7 @@ var _ = Describe("Session Ticket Tests", func() {
+ 					return &sessions.NoOpLock{}
+ 				})
+ 			Expect(data).To(BeNil())
+-			Expect(err).To(MatchError(errors.New("failed to load the session state with the ticket: load error")))
++			Expect(err).To(MatchError("failed to load the session state with the ticket: load error"))
+ 		})
+ 	})
+ 
+diff --git a/pkg/sessions/redis/redis_store.go b/pkg/sessions/redis/redis_store.go
+index 79f8f7d..0aa52b5 100644
+--- a/pkg/sessions/redis/redis_store.go
++++ b/pkg/sessions/redis/redis_store.go
+@@ -52,7 +52,7 @@ func (store *SessionStore) Load(ctx context.Context, key string) ([]byte, error)
+ 	if err == redis.Nil {
+ 		return nil, fmt.Errorf("session does not exist")
+ 	} else if err != nil {
+-		return nil, fmt.Errorf("error loading redis session: %v", err)
++		return nil, fmt.Errorf("%w: error loading redis session: %v", sessions.ErrUnavailable, err)
+ 	}
+ 
+ 	return value, nil
+diff --git a/providers/oidc.go b/providers/oidc.go
+index 46c4700..1fef5bd 100644
+--- a/providers/oidc.go
++++ b/providers/oidc.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net/url"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/coreos/go-oidc/v3/oidc"
+@@ -128,6 +129,11 @@ func (p *OIDCProvider) ValidateSession(ctx context.Context, s *sessions.SessionS
+ 
+ 	if _, err := p.Verifier.Verify(ctx, s.IDToken); err != nil {
+ 		logger.Errorf("id_token verification failed: %v", err)
++		// The signing keys are fetched with the verifier's own context, so a
++		// failure to fetch them has to be reported here.
++		if strings.Contains(err.Error(), "fetching keys") {
++			requests.ReportOutage(ctx)
++		}
+ 		return false
+ 	}
+ 

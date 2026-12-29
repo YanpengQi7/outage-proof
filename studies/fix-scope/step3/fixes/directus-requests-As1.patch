@@ -1,0 +1,248 @@
+diff --git a/.changeset/quiet-pans-wait.md b/.changeset/quiet-pans-wait.md
+new file mode 100644
+index 0000000..6edc752
+--- /dev/null
++++ b/.changeset/quiet-pans-wait.md
+@@ -0,0 +1,12 @@
++---
++'@directus/api': patch
++'@directus/env': patch
++---
++
++Fixed requests never being answered when PostgreSQL stops responding without closing its connections
++
++::: notice
++
++On PostgreSQL and CockroachDB, the server now closes a database connection and fails its request when a single query takes longer than 60 seconds. If you rely on longer running queries, raise `DB_QUERY_TIMEOUT` (in milliseconds), or set it to `0` to disable the limit.
++
++:::
+diff --git a/api/src/database/index.ts b/api/src/database/index.ts
+index 1c78d81..63a47f0 100644
+--- a/api/src/database/index.ts
++++ b/api/src/database/index.ts
+@@ -15,6 +15,7 @@ import { useLogger } from '../logger/index.js';
+ import { useMetrics } from '../metrics/index.js';
+ import { getConfigFromEnv } from '../utils/get-config-from-env.js';
+ import { getHelpers } from './helpers/index.js';
++import { applyQueryTimeout } from './query-timeout.js';
+ 
+ type QueryInfo = Partial<Knex.Sql> & {
+ 	sql: Knex.Sql['sql'];
+@@ -47,7 +48,9 @@ export function getDatabase(): Knex {
+ 		connectionString,
+ 		pool: poolConfig = {},
+ 		...connectionConfig
+-	} = getConfigFromEnv('DB_', { omitPrefix: 'DB_EXCLUDE_TABLES' });
++	} = getConfigFromEnv('DB_', { omitPrefix: 'DB_EXCLUDE_TABLES', omitKey: 'DB_QUERY_TIMEOUT' });
++
++	const queryTimeout = Number(env['DB_QUERY_TIMEOUT']);
+ 
+ 	const knexConfig: Knex.Config = {
+ 		client,
+@@ -95,6 +98,17 @@ export function getDatabase(): Knex {
+ 		};
+ 	}
+ 
++	if ((client === 'pg' || client === 'cockroachdb') && queryTimeout > 0) {
++		const afterCreate = poolConfig.afterCreate;
++
++		poolConfig.afterCreate = (conn: any, callback: any) => {
++			applyQueryTimeout(conn, queryTimeout);
++
++			if (afterCreate) afterCreate(conn, callback);
++			else callback(null, conn);
++		};
++	}
++
+ 	if (client === 'oracledb') {
+ 		poolConfig.afterCreate = (conn: any, callback: any) => {
+ 			logger.trace('Setting OracleDB NLS_DATE_FORMAT and NLS_TIMESTAMP_FORMAT');
+diff --git a/api/src/database/query-timeout.test.ts b/api/src/database/query-timeout.test.ts
+new file mode 100644
+index 0000000..f7a4519
+--- /dev/null
++++ b/api/src/database/query-timeout.test.ts
+@@ -0,0 +1,79 @@
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
++import { applyQueryTimeout, enableQueryTimeout } from './query-timeout.js';
++
++function createConnection() {
++	const callbacks: ((error: unknown, result?: unknown) => void)[] = [];
++	const destroy = vi.fn();
++
++	const connection = {
++		connection: { stream: { destroy } },
++		query: (_config: unknown, callback: (error: unknown, result?: unknown) => void) => {
++			callbacks.push(callback);
++		},
++	};
++
++	applyQueryTimeout(connection, 1000);
++
++	return { connection, destroy, respond: () => callbacks.shift()!(null, 'result') };
++}
++
++beforeEach(() => {
++	vi.useFakeTimers();
++});
++
++afterEach(() => {
++	vi.useRealTimers();
++});
++
++// Has to run first, as enabling can't be undone
++test('Does nothing until enabled', () => {
++	const { connection, destroy } = createConnection();
++
++	connection.query('SELECT 1', () => {});
++	vi.advanceTimersByTime(10_000);
++
++	expect(destroy).not.toHaveBeenCalled();
++});
++
++describe('enabled', () => {
++	beforeEach(() => {
++		enableQueryTimeout();
++	});
++
++	test('Closes the connection when a query is not answered in time', () => {
++		const { connection, destroy } = createConnection();
++
++		connection.query('BEGIN', () => {});
++		vi.advanceTimersByTime(999);
++		expect(destroy).not.toHaveBeenCalled();
++
++		vi.advanceTimersByTime(1);
++		expect(destroy).toHaveBeenCalledWith(new Error('Database query timed out after 1000ms'));
++	});
++
++	test('Leaves the connection open when queries are answered', () => {
++		const { connection, destroy, respond } = createConnection();
++		const callback = vi.fn();
++
++		connection.query('SELECT 1', callback);
++		respond();
++		vi.advanceTimersByTime(10_000);
++
++		expect(callback).toHaveBeenCalledWith(null, 'result');
++		expect(destroy).not.toHaveBeenCalled();
++	});
++
++	test('Does not count time spent queued behind other queries', () => {
++		const { connection, destroy, respond } = createConnection();
++
++		connection.query('SELECT 1', () => {});
++		connection.query('SELECT 2', () => {});
++
++		vi.advanceTimersByTime(900);
++		respond();
++		vi.advanceTimersByTime(900);
++		respond();
++
++		expect(destroy).not.toHaveBeenCalled();
++	});
++});
+diff --git a/api/src/database/query-timeout.ts b/api/src/database/query-timeout.ts
+new file mode 100644
+index 0000000..078dc20
+--- /dev/null
++++ b/api/src/database/query-timeout.ts
+@@ -0,0 +1,53 @@
++import type { Knex } from 'knex';
++
++let enabled = false;
++
++/**
++ * Start enforcing DB_QUERY_TIMEOUT. Only the server does this, as CLI commands such as migrations can
++ * legitimately run a single statement for a very long time.
++ */
++export function enableQueryTimeout(): void {
++	enabled = true;
++}
++
++/**
++ * Close a PostgreSQL connection when the database takes longer than `timeout` ms to answer a query.
++ *
++ * A database that stops responding without closing its connections would otherwise leave queries
++ * pending forever. The connection has to be closed, not only the query rejected: `pg` keeps waiting on
++ * the abandoned statement, so every later query on that connection would hang behind it. Closing it
++ * fails all of its pending queries and makes the pool discard it.
++ */
++export function applyQueryTimeout(connection: any, timeout: number): void {
++	const query = connection.query.bind(connection);
++
++	let pending = 0;
++	let timer: NodeJS.Timeout | undefined;
++
++	// One timer per connection, as queries on a connection run one at a time. Time spent queued behind
++	// other queries therefore doesn't count against a query.
++	const restartTimer = () => {
++		clearTimeout(timer);
++
++		if (pending === 0 || !enabled) return;
++
++		timer = setTimeout(() => {
++			connection.connection.stream.destroy(new Error(`Database query timed out after ${timeout}ms`));
++		}, timeout);
++	};
++
++	connection.query = (config: Knex.Sql | string, ...args: any[]) => {
++		const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined;
++
++		// Streams and promise style calls are passed through untouched
++		if (!callback) return query(config, ...args);
++
++		if (++pending === 1) restartTimer();
++
++		return query(config, ...args, (error: unknown, result: unknown) => {
++			pending--;
++			restartTimer();
++			callback(error, result);
++		});
++	};
++}
+diff --git a/api/src/server.ts b/api/src/server.ts
+index 2031013..c7b03c9 100644
+--- a/api/src/server.ts
++++ b/api/src/server.ts
+@@ -11,6 +11,7 @@ import qs from 'qs';
+ import { shutdownAITelemetry } from './ai/telemetry/index.js';
+ import createApp from './app.js';
+ import getDatabase from './database/index.js';
++import { enableQueryTimeout } from './database/query-timeout.js';
+ import emitter from './emitter.js';
+ import { useLogger } from './logger/index.js';
+ import { terminateAllBufferedCounters } from './telemetry/counter/use-buffered-counter.js';
+@@ -34,6 +35,8 @@ const env = useEnv();
+ const logger = useLogger();
+ 
+ export async function createServer(): Promise<http.Server> {
++	enableQueryTimeout();
++
+ 	const server = http.createServer(await createApp());
+ 
+ 	Object.assign(server, getConfigFromEnv('SERVER_'));
+diff --git a/packages/env/src/constants/defaults.ts b/packages/env/src/constants/defaults.ts
+index 14cb734..6c83613 100644
+--- a/packages/env/src/constants/defaults.ts
++++ b/packages/env/src/constants/defaults.ts
+@@ -24,6 +24,7 @@ export const DEFAULTS = {
+ 	TEMP_PATH: './node_modules/.directus',
+ 
+ 	DB_EXCLUDE_TABLES: ['spatial_ref_sys', 'sysdiagrams'],
++	DB_QUERY_TIMEOUT: 60_000, // 1min, PostgreSQL and CockroachDB only
+ 
+ 	STORAGE_LOCATIONS: ['local'],
+ 	STORAGE_LOCAL_DRIVER: 'local',
+diff --git a/packages/env/src/constants/type-map.ts b/packages/env/src/constants/type-map.ts
+index 470d50d..1d8acf2 100644
+--- a/packages/env/src/constants/type-map.ts
++++ b/packages/env/src/constants/type-map.ts
+@@ -57,6 +57,7 @@ export const TYPE_MAP = {
+ 	DB_PASSWORD: 'string',
+ 	DB_DATABASE: 'string',
+ 	DB_PORT: 'number',
++	DB_QUERY_TIMEOUT: 'number',
+ 	DB_EXCLUDE_TABLES: 'string-array',
+ 	DB_SSL__CA_FILE: 'string',
+ 

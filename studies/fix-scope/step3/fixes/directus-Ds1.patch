@@ -1,0 +1,493 @@
+diff --git a/.changeset/quiet-ravens-publish.md b/.changeset/quiet-ravens-publish.md
+new file mode 100644
+index 0000000..558938a
+--- /dev/null
++++ b/.changeset/quiet-ravens-publish.md
+@@ -0,0 +1,5 @@
++---
++'@directus/api': patch
++---
++
++Fixed the server process crashing when Redis becomes unavailable
+diff --git a/api/src/cache.test.ts b/api/src/cache.test.ts
+index 362e5c4..6b775bb 100644
+--- a/api/src/cache.test.ts
++++ b/api/src/cache.test.ts
+@@ -6,7 +6,7 @@ const bus = vi.hoisted(() => {
+ 
+ 	return {
+ 		handlers,
+-		publish: vi.fn(),
++		publish: vi.fn().mockResolvedValue(undefined),
+ 		subscribe: vi.fn((event: string, handler: (opts: any) => Promise<void> | void) => {
+ 			handlers.set(event, handler);
+ 		}),
+@@ -27,7 +27,7 @@ vi.mock('@directus/env', async () => {
+ });
+ 
+ vi.mock('./bus/index.js', () => ({
+-	useBus: () => ({ publish: bus.publish, subscribe: bus.subscribe }),
++	useBus: () => ({ publish: (...args: unknown[]) => (bus.publish as any)(...args), subscribe: bus.subscribe }),
+ }));
+ 
+ vi.mock('./redis/index.js', () => ({ redisConfigAvailable: () => true }));
+@@ -64,6 +64,18 @@ describe('permission writes do not purge the schema cache', () => {
+ 		expect(getMemorySchemaCache()).toBeUndefined();
+ 	});
+ 
++	test('clearSystemCache handles a failure to notify peers', async () => {
++		const publish = bus.publish;
++
++		// Plain function, as `vi.fn` handles the promises it returns and would hide an unhandled rejection
++		bus.publish = (() => Promise.reject(new Error('Redis is unavailable'))) as any;
++
++		await expect(clearSystemCache()).resolves.toBeUndefined();
++		await new Promise((resolve) => setImmediate(resolve));
++
++		bus.publish = publish;
++	});
++
+ 	test('the autoPurgeSchema flag is propagated to peers', async () => {
+ 		await clearSystemCache({ autoPurgeSchema: false });
+ 
+diff --git a/api/src/cache.ts b/api/src/cache.ts
+index 089f08c..fe45999 100644
+--- a/api/src/cache.ts
++++ b/api/src/cache.ts
+@@ -111,10 +111,14 @@ export async function clearSystemCache(opts?: {
+ 	// Since a lot of cached permission function rely on the schema it needs to be cleared as well
+ 	await clearPermissionCache();
+ 
+-	messenger.publish<CacheMessage>('schemaChanged', {
+-		autoPurgeCache: opts?.autoPurgeCache,
+-		autoPurgeSchema: opts?.autoPurgeSchema,
+-	});
++	messenger
++		.publish<CacheMessage>('schemaChanged', {
++			autoPurgeCache: opts?.autoPurgeCache,
++			autoPurgeSchema: opts?.autoPurgeSchema,
++		})
++		.catch((error) => {
++			logger.warn(error, 'Failed to notify other instances of the schema change');
++		});
+ }
+ 
+ export async function setSystemCache(key: string, value: any, ttl?: number): Promise<void> {
+diff --git a/api/src/extensions/lib/sync/sync.test.ts b/api/src/extensions/lib/sync/sync.test.ts
+index 0dca4d4..1979ef8 100644
+--- a/api/src/extensions/lib/sync/sync.test.ts
++++ b/api/src/extensions/lib/sync/sync.test.ts
+@@ -59,7 +59,7 @@ describe('syncExtensions', () => {
+ 
+ 		mockMessenger = {
+ 			subscribe: vi.fn(),
+-			publish: vi.fn(),
++			publish: vi.fn().mockResolvedValue(undefined),
+ 		};
+ 
+ 		mockLogger = {
+@@ -141,6 +141,24 @@ describe('syncExtensions', () => {
+ 			expect(mockLock.increment).toHaveBeenCalledWith('extensions-sync/test-machine-id');
+ 		});
+ 
++		test('should reject when it cannot subscribe to the syncing process', async () => {
++			mockLock.increment.mockResolvedValue(2);
++			mockMessenger.subscribe.mockRejectedValue(new Error('Redis is unavailable'));
++
++			await expect(syncExtensions()).rejects.toThrow('Redis is unavailable');
++		});
++
++		test('should release the lock when the completion message cannot be published', async () => {
++			mockLock.increment.mockResolvedValue(1);
++			vi.mocked(mockDisk.list).mockReturnValue((async function* () {})());
++			mockMessenger.publish.mockRejectedValue(new Error('Redis is unavailable'));
++
++			await syncExtensions();
++
++			expect(mockLock.delete).toHaveBeenCalledWith('extensions-sync/test-machine-id');
++			expect(mockLogger.warn).toHaveBeenCalled();
++		});
++
+ 		test('should proceed with sync when lock increment returns 1', async () => {
+ 			mockLock.increment.mockResolvedValue(1);
+ 			vi.mocked(mockDisk.list).mockImplementation(async function* () {});
+diff --git a/api/src/extensions/lib/sync/sync.ts b/api/src/extensions/lib/sync/sync.ts
+index d03e7fa..091c046 100644
+--- a/api/src/extensions/lib/sync/sync.ts
++++ b/api/src/extensions/lib/sync/sync.ts
+@@ -46,8 +46,8 @@ export async function syncExtensions(options?: ExtensionSyncOptions): Promise<vo
+ 		logger.debug('Extensions are already being synced to this machine from another process.');
+ 
+ 		// Wait until the process that called the lock publishes a message that the syncing is complete
+-		return new Promise((resolve) => {
+-			messenger.subscribe(machineKey, () => resolve());
++		return new Promise((resolve, reject) => {
++			messenger.subscribe(machineKey, () => resolve()).catch(reject);
+ 		});
+ 	}
+ 
+@@ -141,7 +141,10 @@ export async function syncExtensions(options?: ExtensionSyncOptions): Promise<vo
+ 		await fileTracker.cleanup(localExtensionsPath);
+ 	} finally {
+ 		// release various locking mechanisms
+-		messenger.publish(machineKey, { ready: true });
++		messenger.publish(machineKey, { ready: true }).catch((error) => {
++			logger.warn(error, 'Failed to announce that the extensions sync has finished');
++		});
++
+ 		await lock.delete(machineKey);
+ 		await setSyncStatus(SyncStatus.IDLE);
+ 	}
+diff --git a/api/src/license/entitlements/manager.test.ts b/api/src/license/entitlements/manager.test.ts
+index 85aa4cf..f648389 100644
+--- a/api/src/license/entitlements/manager.test.ts
++++ b/api/src/license/entitlements/manager.test.ts
+@@ -7,7 +7,9 @@ import { checkCustomLLM } from './lib/custom-llms-enabled.js';
+ import { countActiveFlows } from './lib/flows.js';
+ import { EntitlementManager } from './manager.js';
+ 
+-vi.mock('../../bus/index.js', () => ({ useBus: () => ({ publish: vi.fn(), subscribe: vi.fn() }) }));
++const bus = vi.hoisted(() => ({ publish: vi.fn().mockResolvedValue(undefined), subscribe: vi.fn() }));
++
++vi.mock('../../bus/index.js', () => ({ useBus: () => bus }));
+ vi.mock('./lib/collections.js', () => ({ countActiveCollections: vi.fn(), resolveCollections: vi.fn() }));
+ vi.mock('./lib/flows.js', () => ({ countActiveFlows: vi.fn(), resolveFlows: vi.fn() }));
+ vi.mock('./lib/seats.js', () => ({ countActiveSeats: vi.fn(), resolveSeats: vi.fn() }));
+@@ -122,3 +124,23 @@ describe('assert (feature flag)', () => {
+ 		).resolves.toBeUndefined();
+ 	});
+ });
++
++test('setEntitlements handles a failure to notify other instances', async () => {
++	const manager = new EntitlementManager();
++	manager.initialize();
++	const publish = bus.publish;
++	let published = 0;
++
++	// Plain function, as `vi.fn` handles the promises it returns and would hide an unhandled rejection
++	bus.publish = (() => {
++		published++;
++		return Promise.reject(new Error('Redis is unavailable'));
++	}) as any;
++
++	manager.setEntitlements(null);
++	await new Promise((resolve) => setImmediate(resolve));
++
++	bus.publish = publish;
++	// The warning about the failure goes to the log stream, which publishes too
++	expect(published).toBeGreaterThan(0);
++});
+diff --git a/api/src/license/entitlements/manager.ts b/api/src/license/entitlements/manager.ts
+index 7ec86ab..1d67970 100644
+--- a/api/src/license/entitlements/manager.ts
++++ b/api/src/license/entitlements/manager.ts
+@@ -16,6 +16,7 @@ import { COUNTABLE_ENTITLEMENT_KEYS, DIRECTUS_CORE_LICENSE, FEATURE_FLAG_ENTITLE
+ import type { Accountability } from '@directus/types';
+ import type { Knex } from 'knex';
+ import { useBus } from '../../bus/index.js';
++import { useLogger } from '../../logger/index.js';
+ import { countActiveCollections, resolveCollections } from './lib/collections.js';
+ import { checkCustomLLM } from './lib/custom-llms-enabled.js';
+ import { checkCustomPermissionRules } from './lib/custom-permission-rules-enabled.js';
+@@ -85,7 +86,10 @@ export class EntitlementManager {
+ 	 */
+ 	setEntitlements(entitlements: Directus.Entitlements | null): void {
+ 		this.entitlements = entitlements ?? DIRECTUS_CORE_LICENSE['entitlements'];
+-		this.clearCache();
++
++		this.clearCache().catch((error) => {
++			useLogger().warn(error, 'Failed to notify other instances to clear their entitlement cache');
++		});
+ 	}
+ 
+ 	/**
+diff --git a/api/src/logger/logs-stream.test.ts b/api/src/logger/logs-stream.test.ts
+index ee3c863..4490789 100644
+--- a/api/src/logger/logs-stream.test.ts
++++ b/api/src/logger/logs-stream.test.ts
+@@ -6,7 +6,7 @@ import { LogsStream } from './logs-stream.js';
+ 
+ vi.mock('../bus/index.js', () => ({
+ 	useBus: vi.fn().mockReturnValue({
+-		publish: vi.fn(),
++		publish: vi.fn().mockResolvedValue(undefined),
+ 	}),
+ }));
+ 
+@@ -123,3 +123,28 @@ test('Escapes quotes in error messages', () => {
+ 
+ 	expect(messenger.publish).toBeCalledWith('logs', JSON.stringify({ log, nodeId: 'a-nanoid' }));
+ });
++
++test.each([
++	['raw', false],
++	['basic', 'basic'],
++	['http', 'http'],
++] as const)('Handles a failed publish of a %s log', async (_name, pretty) => {
++	let published = 0;
++
++	// Plain function, as `vi.fn` handles the promises it returns and would hide an unhandled rejection
++	const publish = () => {
++		published++;
++		return Promise.reject(new Error('Redis is unavailable'));
++	};
++
++	vi.mocked(useBus).mockReturnValueOnce({ publish } as any);
++	const callback = vi.fn();
++
++	new LogsStream(pretty)._write(JSON.stringify(sample.httpLog), '', callback);
++
++	// An unhandled rejection surfaces once the microtask queue drains, and fails the test run
++	await new Promise((resolve) => setImmediate(resolve));
++
++	expect(published).toBe(1);
++	expect(callback).toHaveBeenCalledWith();
++});
+diff --git a/api/src/logger/logs-stream.ts b/api/src/logger/logs-stream.ts
+index 45081bd..9eb93ba 100644
+--- a/api/src/logger/logs-stream.ts
++++ b/api/src/logger/logs-stream.ts
+@@ -20,15 +20,14 @@ export class LogsStream extends Writable {
+ 	override _write(chunk: string, _encoding: string, callback: (error?: Error | null) => void) {
+ 		if (!this.pretty) {
+ 			// keeping this string interpolation for performance on RAW logs
+-			this.messenger.publish('logs', `{"log":${chunk},"nodeId":"${nodeId}"}`);
++			this.publish(`{"log":${chunk},"nodeId":"${nodeId}"}`);
+ 			return callback();
+ 		}
+ 
+ 		const log = JSON.parse(chunk);
+ 
+ 		if (this.pretty === 'http' && log.req?.method && log.req?.url && log.res?.statusCode && log.responseTime) {
+-			this.messenger.publish(
+-				'logs',
++			this.publish(
+ 				JSON.stringify({
+ 					log: {
+ 						level: log['level'],
+@@ -42,8 +41,7 @@ export class LogsStream extends Writable {
+ 			return callback();
+ 		}
+ 
+-		this.messenger.publish(
+-			'logs',
++		this.publish(
+ 			JSON.stringify({
+ 				log: {
+ 					level: log['level'],
+@@ -56,4 +54,10 @@ export class LogsStream extends Writable {
+ 
+ 		callback();
+ 	}
++
++	private publish(message: string) {
++		// Dropped on purpose, the line still reaches the console stream. Logging the failure would
++		// publish another line to the same unreachable bus
++		this.messenger.publish('logs', message).catch(() => {});
++	}
+ }
+diff --git a/api/src/services/permissions.test.ts b/api/src/services/permissions.test.ts
+index 49e9f74..7d04a38 100644
+--- a/api/src/services/permissions.test.ts
++++ b/api/src/services/permissions.test.ts
+@@ -3,7 +3,7 @@ import type { Permission, SchemaOverview } from '@directus/types';
+ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+ import { createMockKnex } from '../test-utils/knex.js';
+ 
+-const bus = vi.hoisted(() => ({ publish: vi.fn(), subscribe: vi.fn() }));
++const bus = vi.hoisted(() => ({ publish: vi.fn().mockResolvedValue(undefined), subscribe: vi.fn() }));
+ const entitlements = vi.hoisted(() => ({ clearCache: vi.fn(), isEntitled: vi.fn(() => true) }));
+ 
+ vi.mock('@directus/env', async () => {
+diff --git a/api/src/websocket/collab/messenger.test.ts b/api/src/websocket/collab/messenger.test.ts
+index 69151fb..e40011a 100644
+--- a/api/src/websocket/collab/messenger.test.ts
++++ b/api/src/websocket/collab/messenger.test.ts
+@@ -10,7 +10,7 @@ vi.mock('@directus/env', () => ({
+ }));
+ 
+ const mockBus = {
+-	publish: vi.fn(),
++	publish: vi.fn().mockResolvedValue(undefined),
+ 	subscribe: vi.fn(),
+ 	unsubscribe: vi.fn(),
+ };
+@@ -234,6 +234,23 @@ describe('Messenger', () => {
+ 			expect(localClient.send).toHaveBeenCalledWith(JSON.stringify({ ...message, order: 0 }));
+ 		});
+ 
++		test('handles a failed publish to a remote client', async () => {
++			const publish = mockBus.publish;
++			let published = 0;
++
++			// Plain function, as `vi.fn` handles the promises it returns and would hide an unhandled rejection
++			mockBus.publish = (() => {
++				published++;
++				return Promise.reject(new Error('Redis is unavailable'));
++			}) as any;
++
++			messenger.sendClient('remote-client', { action: 'test' } as any);
++			await new Promise((resolve) => setImmediate(resolve));
++
++			mockBus.publish = publish;
++			expect(published).toBe(1);
++		});
++
+ 		test('terminateClient publishes to bus for remote clients', () => {
+ 			messenger.terminateClient('remote-client');
+ 
+diff --git a/api/src/websocket/collab/messenger.ts b/api/src/websocket/collab/messenger.ts
+index fea511e..b05e5e9 100644
+--- a/api/src/websocket/collab/messenger.ts
++++ b/api/src/websocket/collab/messenger.ts
+@@ -72,11 +72,17 @@ export class Messenger {
+ 			} else if (message.type === 'room') {
+ 				this.roomListeners[message.room]?.(message);
+ 			} else if (message.type === 'ping' && message.instance === this.uid) {
+-				this.messenger.publish(COLLAB_BUS, { type: 'pong', instance: this.uid });
++				this.publish({ type: 'pong', instance: this.uid });
+ 			}
+ 		});
+ 	}
+ 
++	private publish(message: { type: BroadcastMessage['type']; [key: string]: unknown }) {
++		this.messenger.publish(COLLAB_BUS, message).catch((error) => {
++			useLogger().warn(error, `[Collab] Failed to publish "${message.type}" message`);
++		});
++	}
++
+ 	hasClient(client: ClientID) {
+ 		return client in this.clients;
+ 	}
+@@ -177,17 +183,17 @@ export class Messenger {
+ 			}
+ 		};
+ 
+-		this.messenger.subscribe(COLLAB_BUS, pongCollector);
++		await this.messenger.subscribe(COLLAB_BUS, pongCollector);
+ 
+ 		for (const instance of inactiveInstances) {
+-			this.messenger.publish(COLLAB_BUS, { type: 'ping', instance });
++			this.publish({ type: 'ping', instance });
+ 		}
+ 
+ 		await new Promise((resolve) => {
+ 			setTimeout(resolve, INSTANCE_TIMEOUT);
+ 		});
+ 
+-		this.messenger.unsubscribe(COLLAB_BUS, pongCollector);
++		await this.messenger.unsubscribe(COLLAB_BUS, pongCollector);
+ 
+ 		const dead: Instance = { clients: [], rooms: [] };
+ 
+@@ -230,7 +236,7 @@ export class Messenger {
+ 	}
+ 
+ 	sendRoom(room: string, message: Omit<RoomMessage, 'type' | 'room'>) {
+-		this.messenger.publish(COLLAB_BUS, { type: 'room', room, ...message });
++		this.publish({ type: 'room', room, ...message });
+ 	}
+ 
+ 	sendClient(client: ClientID, message: Omit<ServerMessage, 'order'>) {
+@@ -241,7 +247,7 @@ export class Messenger {
+ 			this.orders[client] = order + 1;
+ 			localClient.send(JSON.stringify({ ...message, order }));
+ 		} else {
+-			this.messenger.publish(COLLAB_BUS, { type: 'send', client, message });
++			this.publish({ type: 'send', client, message });
+ 		}
+ 	}
+ 
+@@ -254,7 +260,7 @@ export class Messenger {
+ 				localClient.close();
+ 			}, 250);
+ 		} else {
+-			this.messenger.publish(COLLAB_BUS, { type: 'terminate', client });
++			this.publish({ type: 'terminate', client });
+ 		}
+ 	}
+ 
+@@ -264,7 +270,7 @@ export class Messenger {
+ 		if (localClient) {
+ 			localClient.send(JSON.stringify(error));
+ 		} else {
+-			this.messenger.publish(COLLAB_BUS, { type: 'error', client, message: error });
++			this.publish({ type: 'error', client, message: error });
+ 		}
+ 	}
+ 
+diff --git a/api/src/websocket/controllers/hooks.ts b/api/src/websocket/controllers/hooks.ts
+index 8827932..d69ef00 100644
+--- a/api/src/websocket/controllers/hooks.ts
++++ b/api/src/websocket/controllers/hooks.ts
+@@ -1,6 +1,7 @@
+ import { systemCollectionNames } from '@directus/system-data';
+ import { useBus } from '../../bus/index.js';
+ import emitter from '../../emitter.js';
++import { useLogger } from '../../logger/index.js';
+ import type { WebSocketEvent } from '../messages.js';
+ 
+ let actionsRegistered = false;
+@@ -150,6 +151,8 @@ function registerAction(event: string, transform: (args: Record<string, any>) =>
+ 
+ 	emitter.onAction(event, (data: Record<string, any>) => {
+ 		// push the event through the Redis pub/sub
+-		messenger.publish('websocket.event', transform(data) as Record<string, any>);
++		messenger.publish('websocket.event', transform(data) as Record<string, any>).catch((error) => {
++			useLogger().warn(error, `Failed to publish websocket event for "${event}"`);
++		});
+ 	});
+ }
+diff --git a/api/src/websocket/handlers/subscribe.test.ts b/api/src/websocket/handlers/subscribe.test.ts
+index fa7168c..3e43760 100644
+--- a/api/src/websocket/handlers/subscribe.test.ts
++++ b/api/src/websocket/handlers/subscribe.test.ts
+@@ -480,3 +480,20 @@ describe('WebSocket subscribe handler', () => {
+ 		});
+ 	});
+ });
++
++test('handles a failing dispatch of a bus event', async () => {
++	const handler = new SubscribeHandler();
++	let dispatched = 0;
++
++	// Plain function, as `vi.fn` handles the promises it returns and would hide an unhandled rejection
++	handler.dispatch = () => {
++		dispatched++;
++		return Promise.reject(new Error('Redis is unavailable'));
++	};
++
++	await handler['messenger'].publish('websocket.event', { collection: 'test_collection' });
++	await new Promise((resolve) => setImmediate(resolve));
++
++	expect(dispatched).toBeGreaterThan(0);
++	emitter.offAll();
++});
+diff --git a/api/src/websocket/handlers/subscribe.ts b/api/src/websocket/handlers/subscribe.ts
+index b076ab8..b37e7ca 100644
+--- a/api/src/websocket/handlers/subscribe.ts
++++ b/api/src/websocket/handlers/subscribe.ts
+@@ -3,6 +3,7 @@ import { type Bus } from '@directus/memory';
+ import { useBus } from '../../bus/index.js';
+ import getDatabase from '../../database/index.js';
+ import emitter from '../../emitter.js';
++import { useLogger } from '../../logger/index.js';
+ import { assertCollectionActive } from '../../permissions/modules/assert-collection-active/assert-collection-active.js';
+ import { createDefaultAccountability } from '../../permissions/utils/create-default-accountability.js';
+ import { getSchema } from '../../utils/get-schema.js';
+@@ -34,11 +35,10 @@ export class SubscribeHandler {
+ 
+ 		// listen to the Redis pub/sub and dispatch
+ 		this.messenger.subscribe('websocket.event', (message: Record<string, any>) => {
+-			try {
+-				this.dispatch(message as WebSocketEvent);
+-			} catch {
+-				// don't error on an invalid event from the messenger
+-			}
++			// `dispatch` is async, so a rejection has to be caught on the promise
++			this.dispatch(message as WebSocketEvent).catch((error) => {
++				useLogger().warn(error, 'Failed to dispatch websocket event to subscriptions');
++			});
+ 		});
+ 	}
+ 

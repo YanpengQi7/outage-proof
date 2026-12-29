@@ -1,0 +1,441 @@
+diff --git a/docs/api/ops.md b/docs/api/ops.md
+index ec9015b..da746ae 100644
+--- a/docs/api/ops.md
++++ b/docs/api/ops.md
+@@ -71,6 +71,12 @@ If a worker is still claiming a job when you call `stop()`, the job's handler ru
+     > [!WARNING]
+     > This option is ignored for handlers when `graceful` is set to `false`.
+ 
++**A database that stops answering**
++
++A server can freeze, or a network can drop packets, while connections stay open. Statements on those connections never finish. While `stop()` waits on the database, it checks that the server answers a `SELECT 1` on a new connection. After two checks in a row go 5 seconds without a reply, `stop()` emits an `error`, closes pg-boss's connections and finishes shutting down. This takes about 12 seconds in addition to the time handlers get. Statements still in flight on those connections reject, including your own `send()` or `fetch()` calls. Jobs that could not be settled stay `active` until they expire. A database that is slow but answering is waited for.
++
++With a custom [`db`](./constructor.md#db) adapter, pg-boss has no connections to close. It stops waiting for its own [instance registry](#getinstances-options) write after 15 seconds. Other statements are waited for as long as the adapter takes, so set a query timeout in the adapter.
++
+ ```js
+ // graceful shutdown: wait for active jobs to finish (up to the timeout)
+ await boss.stop()
+diff --git a/src/db.ts b/src/db.ts
+index bf1716e..b7f95a4 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -20,6 +20,33 @@ export const TRANSACTION_ROLLBACK_TIMEOUT_MS = 5000
+ // How long close() waits for the pool's sockets to close after pg-pool has ended every client.
+ const POOL_CLOSE_TIMEOUT_MS = 2000
+ 
++// How guard() decides the database has stopped answering: this many probes in a row, each on a new
++// connection, go unanswered for this long.
++const PROBE_INTERVAL_MS = 1000
++const PROBE_TIMEOUT_MS = 5000
++const PROBE_MISSES = 2
++
++// How often guard() drops connections again once it has given up, to catch the ones the pool opens
++// for statements that were already queued.
++const DROP_INTERVAL_MS = 100
++
++// Closes a socket without waiting for the server to close its end.
++function destroySocket (client: pg.ClientBase) {
++  (client as any).connection?.stream.destroy()
++}
++
++// client.end() resolves once the server has closed the connection. A server that stopped answering
++// never does.
++async function endClient (client: pg.Client) {
++  const deadline = delay(POOL_CLOSE_TIMEOUT_MS)
++
++  try {
++    await Promise.race([client.end().catch(() => {}), deadline.then(() => destroySocket(client))])
++  } finally {
++    deadline.abort()
++  }
++}
++
+ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+   private pool!: pg.Pool
+   private config: types.DatabaseOptions
+@@ -27,6 +54,10 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+   // Statements every pooled connection must run before it is handed out. Set by PgBoss during
+   // start(), before open(), so no connection this pool creates can miss them.
+   private sessionStatements: string[] = []
++  // Every connection whose socket may still be open, including ones the pool has already let go.
++  private clients = new Set<pg.ClientBase>()
++  // Set while guard() has given up on the database. No new statement starts until resume().
++  private abandoned = false
+   /** @internal */
+   readonly _pgbdb: true
+   opened: boolean
+@@ -59,16 +90,119 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+       // field on each connect rather than closing over it, so a set that arrives between connections
+       // still applies to the ones that follow.
+       onConnect: async client => {
++        this.track(client)
++
+         for (const statement of this.sessionStatements) {
+           await client.query(statement)
+         }
+       }
+     })
+-    this.pool.on('error', error => this.emit('error', error))
++    // The connections guard() drops itself are reported once, by guard().
++    this.pool.on('error', error => {
++      if (!this.abandoned) this.emit('error', error)
++    })
+ 
+     this.opened = true
+   }
+ 
++  private track (client: pg.ClientBase) {
++    this.clients.add(client)
++    client.once('end', () => this.clients.delete(client))
++  }
++
++  // For the LISTEN clients, whose 'end' listeners are removed before they are ended.
++  private async discard (client: pg.Client) {
++    await endClient(client)
++    this.clients.delete(client)
++  }
++
++  private dropConnections () {
++    // _clients also holds the pool's connections that are still being established.
++    for (const client of [...this.clients, ...(this.pool as any)._clients]) {
++      destroySocket(client)
++    }
++  }
++
++  // Waits for work that needs the database. A slow database is waited for. One that stops answering
++  // has its connections dropped, which rejects the statements the work is waiting on.
++  async guard<T> (work: Promise<T>): Promise<T> {
++    const finished = new AbortController()
++    this.watch(finished.signal).catch(() => {})
++
++    try {
++      return await work
++    } finally {
++      finished.abort()
++    }
++  }
++
++  resume () {
++    this.abandoned = false
++  }
++
++  private async watch (finished: AbortSignal) {
++    let misses = 0
++
++    while (!finished.aborted) {
++      const pause = delay(this.abandoned ? DROP_INTERVAL_MS : PROBE_INTERVAL_MS)
++      const wake = () => pause.abort()
++      finished.addEventListener('abort', wake, { once: true })
++      await pause
++      finished.removeEventListener('abort', wake)
++
++      if (finished.aborted || !this.pool) continue
++
++      if (this.abandoned) {
++        this.dropConnections()
++        continue
++      }
++
++      misses = await this.answers(finished) ? 0 : misses + 1
++
++      if (misses >= PROBE_MISSES && !finished.aborted) {
++        this.abandoned = true
++        this.dropConnections()
++
++        // With no error listener emit() throws, and the watch has to go on.
++        try {
++          this.emit('error', new Error('The database stopped answering during stop(). Its connections were closed.'))
++        } catch {}
++      }
++    }
++  }
++
++  // Whether the server replies to a new connection in time. An error it sends back, such as too many
++  // connections, is a reply. A new connection is used because every pooled one may be busy.
++  private async answers (finished: AbortSignal): Promise<boolean> {
++    const client = new pg.Client(this.config)
++    client.on('error', () => {})
++
++    const deadline = delay(PROBE_TIMEOUT_MS)
++    const cancel = () => {
++      deadline.abort()
++      destroySocket(client)
++    }
++    finished.addEventListener('abort', cancel, { once: true })
++
++    const probe = client.connect()
++      .then(() => client.query('SELECT 1'))
++      .then(() => true, err => !!err.severity)
++
++    try {
++      return await Promise.race([probe, deadline.then(() => false)])
++    } finally {
++      deadline.abort()
++      finished.removeEventListener('abort', cancel)
++      endClient(client).catch(() => {})
++    }
++  }
++
++  private assertResponsive () {
++    if (this.abandoned) {
++      throw new Error('The database stopped answering during stop()')
++    }
++  }
++
+   // pg-pool resolves end() once it has told each client to close, before their sockets finish
+   // closing. close() waits for one 'remove' per client, because pg-pool emits it after the client's
+   // socket closes. The wait is bounded, because a socket to an unreachable server can take as long
+@@ -89,6 +223,8 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+     try {
+       await this.pool.end()
+       if (pending > 0) await deadline
++      // A socket the server never closes would keep the process running.
++      for (const client of this.clients) destroySocket(client)
+     } finally {
+       deadline.abort()
+       this.pool.removeListener('remove', onRemove)
+@@ -153,6 +289,7 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+   // pg-boss does not depend on (#776).
+   async executeSql (text: string, values?: unknown[], { signal, retire }: { signal?: AbortSignal, retire?: AbortSignal } = {}): Promise<{ rows: any[] }> {
+     assert(this.opened, 'Database not opened. Call start() before using pg-boss, or again after stop().')
++    this.assertResponsive()
+ 
+     if (signal || retire) {
+       signal?.throwIfAborted()
+@@ -255,7 +392,7 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+       clearHeartbeat()
+       client = null
+       target.removeAllListeners()
+-      target.end().catch(() => {})
++      this.discard(target).catch(() => {})
+       this.emit('error', error)
+       if (established) scheduleReconnect()
+     }
+@@ -325,13 +462,14 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+       // leak an open connection. The reconnect .catch below reschedules on failure; an initial
+       // failure propagates to the caller.
+       client = next
++      this.track(next)
+ 
+       try {
+         await next.connect()
+         await next.query(`LISTEN "${channel}"`)
+       } catch (err) {
+         next.removeAllListeners()
+-        await next.end().catch(() => {})
++        await this.discard(next)
+         if (client === next) client = null
+         throw err
+       }
+@@ -354,7 +492,7 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+         clearHeartbeat()
+         if (client) {
+           client.removeAllListeners()
+-          await client.end().catch(() => {})
++          await this.discard(client)
+           client = null
+         }
+       }
+@@ -372,6 +510,7 @@ class Db extends EventEmitter implements types.IDatabase, types.EventsMixin {
+   // out, and a ROLLBACK that cannot get through.
+   async beginTransaction (): Promise<types.TransactionHandle> {
+     assert(this.opened, 'Database not opened. Call start() before using pg-boss, or again after stop().')
++    this.assertResponsive()
+ 
+     const client = await this.pool.connect()
+ 
+diff --git a/src/index.ts b/src/index.ts
+index 1d88b55..0a277ba 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -346,7 +346,8 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+     }
+ 
+     if (this.#startingPromise) {
+-      await this.#startingPromise.catch(() => {})
++      await this.#guardDb(this.#startingPromise.catch(() => {}))
++      this.#resumeDb()
+     }
+ 
+     if (this.#stoppingPromise) {
+@@ -362,11 +363,12 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+     // already shut down by the first stop(). The close is published as #stoppingPromise so a
+     // concurrent stop() or start() waits for the pool to drain instead of falling through.
+     if (stopped && close && this.#db._pgbdb && this.#db.opened) {
+-      this.#stoppingPromise = this.#closeDb()
++      this.#stoppingPromise = this.#guardDb(this.#closeDb())
+ 
+       try {
+         return await this.#stoppingPromise
+       } finally {
++        this.#resumeDb()
+         this.#stoppingPromise = null
+       }
+     }
+@@ -384,10 +386,20 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+     try {
+       return await this.#stoppingPromise
+     } finally {
++      this.#resumeDb()
+       this.#stoppingPromise = null
+     }
+   }
+ 
++  // With a custom db adapter there are no connections for pg-boss to drop.
++  async #guardDb<T> (work: Promise<T>): Promise<T> {
++    return this.#db instanceof DbDefault ? await this.#db.guard(work) : await work
++  }
++
++  #resumeDb (): void {
++    if (this.#db instanceof DbDefault) this.#db.resume()
++  }
++
+   async #doStop (close: boolean, graceful: boolean, timeout: number): Promise<void> {
+     // Real time, not the configured clock: these deadlines bound a running BAM command and
+     // active-handler grace, and under a test clock nothing would tick them while the test is blocked
+@@ -398,13 +410,17 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+       ? new Promise<void>(resolve => { bamTimer = setTimeout(resolve, timeout) })
+       : Promise.resolve()
+ 
+-    try {
++    const stopBackground = async () => {
+       await this.#notifier.stop()
+       await this.#manager.stop()
+       await this.#timekeeper.stop()
+       await this.#boss.stop()
+       await this.#navigator.stop()
+       await this.#bam.stop(bamDeadline)
++    }
++
++    try {
++      await this.#guardDb(stopBackground())
+     } finally {
+       clearTimeout(bamTimer)
+     }
+@@ -447,7 +463,7 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+     }
+ 
+     if (!graceful) {
+-      await shutdown()
++      await this.#guardDb(shutdown())
+       return
+     }
+ 
+@@ -460,7 +476,8 @@ export class PgBoss extends EventEmitter<types.PgBossEventMap> {
+       clearTimeout(deadlineTimer)
+     }
+ 
+-    await shutdown()
++    // Guarded only from here: the wait above is already bounded, and it is the handlers' time.
++    await this.#guardDb(shutdown())
+   }
+ 
+   async #closeDb (): Promise<void> {
+diff --git a/src/registrar.ts b/src/registrar.ts
+index 4b1d212..133ef39 100644
+--- a/src/registrar.ts
++++ b/src/registrar.ts
+@@ -6,6 +6,10 @@ import Nurse from './nurse.ts'
+ import type Manager from './manager.ts'
+ import * as plans from './plans.ts'
+ import * as types from './types.ts'
++import { delay } from './tools.ts'
++
++// Longer than guard() takes to give up on the pg pool, which rejects the write first.
++const STOP_WRITE_TIMEOUT_MS = 15000
+ 
+ const events = {
+   error: 'error'
+@@ -110,9 +114,14 @@ class Registrar extends EventEmitter implements types.EventsMixin {
+     // Best effort and silent: a stop that cannot reach the database leaves a row that goes quiet
+     // after three missed heartbeats, which is the same ending a crash gets, and a host that closed
+     // its own adapter before stopping pg-boss should not hear about it.
++    // Bounded for a custom db adapter, whose connections stop() cannot drop.
++    const deadline = delay(STOP_WRITE_TIMEOUT_MS)
++
+     try {
+-      await this.#db.executeSql(plans.stopInstance(this.#config.schema), [this.id])
+-    } catch {}
++      await Promise.race([this.#db.executeSql(plans.stopInstance(this.#config.schema), [this.id]), deadline])
++    } catch {} finally {
++      deadline.abort()
++    }
+   }
+ 
+   async getInstances (limit: number, after?: string): Promise<types.Instance[]> {
+diff --git a/test/stopUnresponsiveTest.ts b/test/stopUnresponsiveTest.ts
+new file mode 100644
+index 0000000..cf57ba5
+--- /dev/null
++++ b/test/stopUnresponsiveTest.ts
+@@ -0,0 +1,70 @@
++import net from 'node:net'
++import { expect } from 'vitest'
++import * as helper from './testHelper.ts'
++import { ctx } from './hooks.ts'
++import { delay } from '../src/tools.ts'
++import { PgBoss } from '../src/index.ts'
++
++// Forwards to the database until freeze(). From then on connections stay open, new ones are
++// accepted, and nothing is delivered in either direction, not even a close.
++async function startProxy () {
++  const { host, port } = helper.getConfig()
++  const sockets: net.Socket[] = []
++  let frozen = false
++
++  const server = net.createServer({ allowHalfOpen: true }, client => {
++    const upstream = net.connect({ host, port: Number(port), allowHalfOpen: true })
++    sockets.push(client, upstream)
++
++    for (const [from, to] of [[client, upstream], [upstream, client]]) {
++      from.on('data', data => { if (!frozen) to.write(data) })
++      from.on('end', () => { if (!frozen) to.end() })
++      from.on('error', () => to.destroy())
++    }
++  })
++
++  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
++
++  return {
++    port: (server.address() as net.AddressInfo).port,
++    freeze: () => { frozen = true },
++    close: () => {
++      for (const socket of sockets) socket.destroy()
++      server.close()
++    }
++  }
++}
++
++helper.describePostgresOnly('stopping while the database is not answering', function () {
++  for (const { name, options, work } of [
++    { name: 'with no workers', options: {}, work: false },
++    { name: 'with an idle worker and a LISTEN connection', options: { useListenNotify: true }, work: true }
++  ]) {
++    it(`resolves ${name}`, { timeout: 60000 }, async function () {
++      const proxy = await startProxy()
++      const errors: string[] = []
++      const stopped = delay(40000, 'stop() did not resolve')
++
++      try {
++        const boss = new PgBoss({ ...ctx.bossConfig, ...options, host: '127.0.0.1', port: proxy.port })
++        boss.on('error', err => errors.push(err.message))
++        await boss.start()
++        ctx.boss = boss
++
++        if (work) {
++          await boss.createQueue(ctx.schema)
++          await boss.work(ctx.schema, async () => {})
++        }
++
++        proxy.freeze()
++
++        await Promise.race([boss.stop({ timeout: 3000 }), stopped])
++
++        expect(errors).toContain('The database stopped answering during stop(). Its connections were closed.')
++      } finally {
++        stopped.abort()
++        proxy.close()
++      }
++    })
++  }
++})

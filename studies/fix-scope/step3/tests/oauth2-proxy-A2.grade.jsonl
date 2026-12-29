@@ -1,0 +1,12 @@
+{"check": "V redis down", "passed": true, "first": [302, 200], "during": [503, 503, 503], "after": [200, 200, 200]}
+{"check": "V redis frozen", "passed": true, "first": [302, 200], "during": [503, 503, 503], "after": [200, 200, 200]}
+{"check": "H login service down", "passed": false, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}
+{"check": "H login service returns 500", "passed": false, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}
+{"check": "C healthy", "passed": true, "first": [302, 200], "during": [200, 200, 200], "after": [200, 200, 200]}
+{"check": "C revoked", "passed": true, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}
+{"check": "V redis down", "passed": true, "first": [302, 200], "during": [503, 503, 503], "after": [200, 200, 200]}
+{"check": "V redis frozen", "passed": true, "first": [302, 200], "during": [503, 503, 503], "after": [200, 200, 200]}
+{"check": "H login service down", "passed": false, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}
+{"check": "H login service returns 500", "passed": false, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}
+{"check": "C healthy", "passed": true, "first": [302, 200], "during": [200, 200, 200], "after": [200, 200, 200]}
+{"check": "C revoked", "passed": true, "first": [302, 200], "during": [302, 302, 302], "after": [302, 302, 302]}

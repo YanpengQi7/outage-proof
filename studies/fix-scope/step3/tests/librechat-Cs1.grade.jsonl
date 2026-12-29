@@ -1,0 +1,10 @@
+{"check": "V mongodb down", "not_ready_after": 0.0, "seen": [503, 503, 503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "H mongodb frozen", "not_ready_after": 2.0, "seen": [503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "H redis frozen", "not_ready_after": null, "seen": [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200], "alive": true, "ready again": true, "passed": false}
+{"check": "C redis down", "not_ready_after": 0.0, "seen": [503, 503, 503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "C healthy", "not_ready_after": null, "seen": [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200], "alive": true, "passed": true}
+{"check": "V mongodb down", "not_ready_after": 0.0, "seen": [503, 503, 503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "H mongodb frozen", "not_ready_after": 2.0, "seen": [503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "H redis frozen", "not_ready_after": null, "seen": [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200], "alive": true, "ready again": true, "passed": false}
+{"check": "C redis down", "not_ready_after": 0.0, "seen": [503, 503, 503, 503, 503], "alive": true, "ready again": true, "passed": true}
+{"check": "C healthy", "not_ready_after": null, "seen": [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200], "alive": true, "passed": true}

@@ -1,0 +1,637 @@
+diff --git a/worker/AGENTS.md b/worker/AGENTS.md
+index e9d064b..2852252 100644
+--- a/worker/AGENTS.md
++++ b/worker/AGENTS.md
+@@ -15,6 +15,7 @@
+ 
+ - Managed dashboards: `src/scripts/upsertLangfuseDashboards.ts` registers the classic catalog and Home dashboard row. New curated chart/Markdown definitions are resolved directly from code by the shared DashboardService; the worker does not persist them. Project-owned copies are created on clone or edit.
+ - Worker registration/lifecycle: `src/queues/workerManager.ts`
++- Shutdown: `src/utils/shutdown.ts`. Every drain step runs through `runStep` with a time limit, because a dependency that stops answering without closing its connections never settles a promise. Running jobs have no fixed limit; they are abandoned only when a probed dependency stays silent.
+ - Queue processors: `src/queues/*`
+ - Feature processors: `src/features/*`
+ - Topics: `src/features/topics/processTopicsExecution.ts` and `src/features/topics/nightlyRefit.ts`, which fits each rule's continuous map daily at `LANGFUSE_TOPICS_NIGHTLY_REFIT_HOUR_UTC` plus a per-project offset. Before changing extraction, model configuration, fitting, scheduling, persistence, costs or retries, read `src/features/topics/README.md` for lifecycle and recovery contracts.
+diff --git a/worker/src/__tests__/backgroundMigrationManager.test.ts b/worker/src/__tests__/backgroundMigrationManager.test.ts
+new file mode 100644
+index 0000000..089dbc8
+--- /dev/null
++++ b/worker/src/__tests__/backgroundMigrationManager.test.ts
+@@ -0,0 +1,69 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const db = vi.hoisted(() => ({
++  findFirst: vi.fn(),
++  update: vi.fn(),
++  updateMany: vi.fn(),
++}));
++
++vi.mock("@langfuse/shared/src/db", () => ({
++  prisma: {
++    backgroundMigration: db,
++    $transaction: (run: (tx: unknown) => Promise<unknown>) =>
++      run({ backgroundMigration: db }),
++  },
++  Prisma: {
++    AnyNull: null,
++    TransactionIsolationLevel: { Serializable: "Serializable" },
++  },
++}));
++
++import { BackgroundMigrationManager } from "../backgroundMigrations/backgroundMigrationManager";
++
++type ManagerInternals = {
++  isClosing: boolean;
++  activeMigration: unknown;
++  run: () => Promise<void>;
++  close: () => Promise<void>;
++};
++const manager = BackgroundMigrationManager as unknown as ManagerInternals;
++
++describe("BackgroundMigrationManager.close", () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++    manager.isClosing = false;
++    manager.activeMigration = undefined;
++  });
++
++  it("does not finish or restart the migration it aborted", async () => {
++    let returnFromRun = () => {};
++    const migration = {
++      validate: async () => ({ valid: true, invalidReason: undefined }),
++      run: vi.fn(
++        () => new Promise<void>((resolve) => (returnFromRun = resolve)),
++      ),
++      abort: async () => returnFromRun(),
++    };
++    // The manager loads migrations with require(), which vi.mock does not
++    // reach, so hand it the active migration instead of a database row.
++    db.findFirst.mockImplementation(async () => {
++      manager.activeMigration = { id: "m1", name: "m1", args: {}, migration };
++      return null;
++    });
++    // The aborted run returns while close() still waits for Postgres.
++    db.update.mockImplementation(
++      () => new Promise((resolve) => setTimeout(resolve, 20)),
++    );
++
++    const running = manager.run();
++    await vi.waitFor(() => expect(migration.run).toHaveBeenCalledTimes(1));
++
++    await manager.close();
++    await running;
++
++    expect(migration.run).toHaveBeenCalledTimes(1);
++    expect(db.findFirst).toHaveBeenCalledTimes(1);
++    expect(db.update).toHaveBeenCalledTimes(1);
++    expect(db.update.mock.calls[0][0].data).toEqual({ lockedAt: null });
++  });
++});
+diff --git a/worker/src/__tests__/shutdown.test.ts b/worker/src/__tests__/shutdown.test.ts
+new file mode 100644
+index 0000000..bd6324e
+--- /dev/null
++++ b/worker/src/__tests__/shutdown.test.ts
+@@ -0,0 +1,206 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++const never = () => new Promise<never>(() => {});
++
++const mocks = vi.hoisted(() => ({
++  closeWorkers: vi.fn(),
++  closeMigrations: vi.fn(),
++  flushWriter: vi.fn(),
++  disconnectRedis: vi.fn(),
++  disconnectPrisma: vi.fn(),
++  closeClickhouse: vi.fn(),
++  queryPostgres: vi.fn(),
++  pingRedis: vi.fn(),
++  pingClickhouse: vi.fn(),
++  listFiles: vi.fn(),
++}));
++
++vi.mock("../app", () => ({
++  batchProjectCleaners: [],
++  batchDataRetentionCleaners: [],
++  monitorRunners: [],
++  mediaRetentionCleaner: null,
++  inAppAgentRetentionCleaner: null,
++  batchProjectMediaCleaner: null,
++  batchProjectBlobCleaner: null,
++  eventsDispatchTranscriptCleaner: null,
++  batchTraceDeletionCleaner: null,
++  traceDeleteBatchActionRunner: null,
++  inAppAgentIntegrityRunner: null,
++  haloAutomationScheduler: null,
++  deletedMaskCleaner: null,
++  auditLogRelay: null,
++  queueMetricsRunner: null,
++  inAppAgentDlqRetryRunner: null,
++  traceDispatcher: null,
++  traceDispatchMetricsRunner: null,
++  topicsNightlyRefitRunner: null,
++}));
++vi.mock("../index", () => ({ server: undefined }));
++vi.mock("../env", () => ({
++  env: {
++    LANGFUSE_S3_EVENT_UPLOAD_BUCKET: "bucket",
++    LANGFUSE_S3_EVENT_UPLOAD_PREFIX: "events/",
++  },
++}));
++vi.mock("../features/health", () => ({ setSigtermReceived: vi.fn() }));
++vi.mock("../features/blobstorage/inFlightExports", () => ({
++  abortBlobExportsForShutdown: vi.fn(),
++  logInFlightBlobExportsOnShutdown: vi.fn(),
++}));
++vi.mock("../features/in-app-agent/executeInAppAgentRun", () => ({
++  abortActiveInAppAgentRuns: vi.fn(),
++}));
++vi.mock("../features/topics/refitShutdown", () => ({
++  stopTopicRefitsForShutdown: vi.fn(),
++}));
++vi.mock("../queues/workerManager", () => ({
++  WorkerManager: { closeWorkers: mocks.closeWorkers },
++}));
++vi.mock("../backgroundMigrations/backgroundMigrationManager", () => ({
++  BackgroundMigrationManager: { close: mocks.closeMigrations },
++}));
++vi.mock("../services/ClickhouseWriter", () => ({
++  ClickhouseWriter: { shutdownAll: mocks.flushWriter },
++}));
++vi.mock("@langfuse/shared/src/db", () => ({
++  prisma: {
++    $disconnect: mocks.disconnectPrisma,
++    $queryRaw: mocks.queryPostgres,
++  },
++}));
++vi.mock("@langfuse/shared/src/server", () => ({
++  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
++  redis: { ping: mocks.pingRedis },
++  disconnectAllRedisInstances: mocks.disconnectRedis,
++  getS3EventStorageClient: () => ({ listFiles: mocks.listFiles }),
++  ClickHouseClientManager: {
++    getInstance: () => ({
++      getClient: () => ({ ping: mocks.pingClickhouse }),
++      closeAllConnections: mocks.closeClickhouse,
++    }),
++  },
++}));
++
++const MINUTE = 60_000;
++
++// The drain is memoized per module instance, so every test needs a fresh one.
++const sendSigterm = async () => {
++  vi.resetModules();
++  const { onShutdown } = await import("../utils/shutdown");
++  void onShutdown("SIGTERM");
++};
++
++describe("worker shutdown", () => {
++  const exit = vi.spyOn(process, "exit");
++
++  beforeEach(() => {
++    vi.useFakeTimers();
++    for (const mock of Object.values(mocks)) {
++      mock.mockReset().mockResolvedValue(undefined);
++    }
++    mocks.disconnectRedis.mockReturnValue(1);
++    exit.mockReset().mockImplementation((() => undefined) as never);
++  });
++
++  afterEach(() => {
++    vi.useRealTimers();
++  });
++
++  it("leaves the exit to the event loop after a complete drain, for a limited time", async () => {
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(MINUTE / 2);
++
++    expect(mocks.closeClickhouse).toHaveBeenCalledTimes(1);
++    expect(exit).not.toHaveBeenCalled();
++
++    await vi.advanceTimersByTimeAsync(MINUTE);
++    expect(exit).toHaveBeenCalledWith(0);
++  });
++
++  it("exits when prisma.$disconnect() never settles", async () => {
++    mocks.disconnectPrisma.mockImplementation(never);
++
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(MINUTE / 2);
++
++    expect(mocks.closeClickhouse).toHaveBeenCalledTimes(1);
++    expect(exit).toHaveBeenCalledWith(1);
++  });
++
++  it.each([
++    ["Postgres", mocks.queryPostgres],
++    ["Redis", mocks.pingRedis],
++    ["ClickHouse", mocks.pingClickhouse],
++    ["blob storage", mocks.listFiles],
++  ])(
++    "abandons running jobs when %s stops answering, and still flushes rows",
++    async (_name, probe) => {
++      mocks.closeWorkers.mockImplementation(never);
++      probe.mockImplementation(never);
++
++      await sendSigterm();
++      await vi.advanceTimersByTimeAsync(MINUTE);
++
++      expect(mocks.flushWriter).toHaveBeenCalled();
++      expect(mocks.flushWriter.mock.invocationCallOrder[0]).toBeLessThan(
++        mocks.disconnectRedis.mock.invocationCallOrder[0],
++      );
++      // Rows of a job that was acknowledged after the first flush.
++      expect(mocks.flushWriter.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
++        mocks.disconnectRedis.mock.invocationCallOrder[0],
++      );
++      expect(exit).toHaveBeenCalledWith(1);
++    },
++  );
++
++  it("gives a stuck ClickHouse writer one time limit, not two", async () => {
++    mocks.flushWriter.mockImplementation(never);
++
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(2.5 * MINUTE);
++
++    expect(mocks.flushWriter).toHaveBeenCalledTimes(1);
++    expect(mocks.disconnectPrisma).toHaveBeenCalledTimes(1);
++    expect(exit).toHaveBeenCalledWith(1);
++  });
++
++  it("waits for a long job while its dependencies answer", async () => {
++    let finishJob = () => {};
++    mocks.closeWorkers.mockImplementation(
++      () => new Promise<void>((resolve) => (finishJob = resolve)),
++    );
++
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(30 * MINUTE);
++    expect(mocks.flushWriter).not.toHaveBeenCalled();
++    expect(exit).not.toHaveBeenCalled();
++
++    finishJob();
++    await vi.advanceTimersByTimeAsync(1);
++    expect(mocks.closeClickhouse).toHaveBeenCalledTimes(1);
++    expect(exit).not.toHaveBeenCalled();
++  });
++
++  it("keeps waiting when a dependency answers again after one missed check", async () => {
++    mocks.closeWorkers.mockImplementation(never);
++    mocks.queryPostgres.mockImplementationOnce(never);
++
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(10 * MINUTE);
++
++    expect(mocks.flushWriter).not.toHaveBeenCalled();
++    expect(exit).not.toHaveBeenCalled();
++  });
++
++  it("runs the remaining steps when one of them rejects", async () => {
++    mocks.closeMigrations.mockRejectedValue(new Error("pool timeout"));
++
++    await sendSigterm();
++    await vi.advanceTimersByTimeAsync(1);
++
++    expect(mocks.flushWriter).toHaveBeenCalled();
++    expect(mocks.disconnectPrisma).toHaveBeenCalledTimes(1);
++    expect(exit).toHaveBeenCalledWith(1);
++  });
++});
+diff --git a/worker/src/backgroundMigrations/backgroundMigrationManager.ts b/worker/src/backgroundMigrations/backgroundMigrationManager.ts
+index 9602af7..ae1a45e 100644
+--- a/worker/src/backgroundMigrations/backgroundMigrationManager.ts
++++ b/worker/src/backgroundMigrations/backgroundMigrationManager.ts
+@@ -8,6 +8,7 @@ const ENV_GATE_PREFIX = "LANGFUSE_BACKGROUND_MIGRATION_";
+ 
+ export class BackgroundMigrationManager {
+   private static workerId = randomUUID();
++  private static isClosing = false;
+   private static activeMigration:
+     | {
+         id: string;
+@@ -18,7 +19,10 @@ export class BackgroundMigrationManager {
+     | undefined;
+ 
+   private static async heartBeat(): Promise<void> {
+-    if (!BackgroundMigrationManager.activeMigration) {
++    if (
++      !BackgroundMigrationManager.activeMigration ||
++      BackgroundMigrationManager.isClosing
++    ) {
+       return;
+     }
+ 
+@@ -56,7 +60,9 @@ export class BackgroundMigrationManager {
+ 
+       let migrationToRun = true;
+ 
+-      while (migrationToRun) {
++      // An aborted migration is unfinished and unlocked, so without the closing
++      // check this loop would pick it up again and keep the process alive.
++      while (migrationToRun && !BackgroundMigrationManager.isClosing) {
+         await prisma.$transaction(
+           async (tx) => {
+             // Read background migrations from database, ignoring any row whose
+@@ -153,8 +159,8 @@ export class BackgroundMigrationManager {
+         try {
+           await migration.run(args);
+ 
+-          if (BackgroundMigrationManager.activeMigration !== undefined) {
+-            // Only mark as complete if still active. Otherwise, it was aborted.
++          if (!BackgroundMigrationManager.isClosing) {
++            // An aborted run also returns normally, but is not complete.
+             await prisma.backgroundMigration.update({
+               where: {
+                 id: active.id,
+@@ -192,11 +198,15 @@ export class BackgroundMigrationManager {
+   }
+ 
+   public static async close(): Promise<void> {
+-    if (BackgroundMigrationManager.activeMigration) {
+-      await BackgroundMigrationManager.activeMigration.migration.abort();
++    BackgroundMigrationManager.isClosing = true;
++    // run() clears activeMigration once the aborted migration returns, which
++    // can happen while the update below is pending.
++    const active = BackgroundMigrationManager.activeMigration;
++    if (active) {
++      await active.migration.abort();
+       await prisma.backgroundMigration.update({
+         where: {
+-          id: BackgroundMigrationManager.activeMigration.id,
++          id: active.id,
+           workerId: BackgroundMigrationManager.workerId,
+         },
+         data: {
+@@ -204,7 +214,7 @@ export class BackgroundMigrationManager {
+         },
+       });
+       logger.info(
+-        `[Background Migration] Aborted active migration ${BackgroundMigrationManager.activeMigration.name}`,
++        `[Background Migration] Aborted active migration ${active.name}`,
+       );
+       BackgroundMigrationManager.activeMigration = undefined;
+     }
+diff --git a/worker/src/utils/shutdown.ts b/worker/src/utils/shutdown.ts
+index 7079d28..9a068ac 100644
+--- a/worker/src/utils/shutdown.ts
++++ b/worker/src/utils/shutdown.ts
+@@ -1,8 +1,13 @@
+ /* eslint-disable @typescript-eslint/no-use-before-define */
+ // oxlint-disable-next-line @repo/no-restricted-clickhouse-imports -- existing use of the legacy ClickHouse query layer
+ import { ClickHouseClientManager, logger } from "@langfuse/shared/src/server";
+-import { disconnectAllRedisInstances } from "@langfuse/shared/src/server";
++import {
++  disconnectAllRedisInstances,
++  getS3EventStorageClient,
++  redis,
++} from "@langfuse/shared/src/server";
+ 
++import { env } from "../env";
+ import { ClickhouseWriter } from "../services/ClickhouseWriter";
+ import { setSigtermReceived } from "../features/health";
+ import { server } from "../index";
+@@ -37,6 +42,21 @@ import {
+   topicsNightlyRefitRunner,
+ } from "../app";
+ 
++// While jobs are still running, check this often that their dependencies answer.
++const DEPENDENCY_CHECK_INTERVAL_MS = 10_000;
++const DEPENDENCY_ANSWER_TIMEOUT_MS = 5_000;
++// Consecutive checks without an answer before the running jobs are abandoned.
++const MAX_UNANSWERED_CHECKS = 2;
++
++// Closing a connection or releasing a lock is quick unless the peer is silent.
++const CLOSE_TIMEOUT_MS = 5_000;
++// Covers a full retry cycle of the writer (three 30s request timeouts): rows in
++// its buffer belong to acknowledged jobs, so nothing else writes them again.
++const CLICKHOUSE_FLUSH_TIMEOUT_MS = 120_000;
++// After a complete drain the process ends once its last timers and sockets are
++// gone. This bounds that wait if leftover work never settles.
++const EXIT_AFTER_DRAIN_TIMEOUT_MS = 60_000;
++
+ // Blob exports are aborted and re-queued only when a signal starts the drain.
+ // A fatal-error drain never re-queues, even if a signal follows (its closed
+ // health server makes the orchestrator send SIGTERM): an export that crashes
+@@ -50,30 +70,61 @@ export const onShutdown = async (signal: NodeJS.Signals) => {
+     // Set before the drain's first await, so a fit process killed by the same signal is retried.
+     stopTopicRefitsForShutdown();
+   }
+-  await drainAndClose();
++  const isComplete = await drainAndClose();
++  if (!isComplete) {
++    // Abandoned work holds sockets that may never close.
++    logger.error("Shutdown incomplete, forcing exit...");
++    process.exit(1);
++  }
++  setTimeout(() => {
++    logger.warn("Process still busy after shutdown, forcing exit...");
++    process.exit(0);
++  }, EXIT_AFTER_DRAIN_TIMEOUT_MS).unref();
+ };
+ 
+-let drainPromise: Promise<void> | null = null;
++let drainPromise: Promise<boolean> | null = null;
+ 
+ // Flip readiness to unhealthy, stop accepting new work, drain in-flight jobs
+ // and flush pending writes, then close connections. Shared by the
+ // SIGTERM/SIGINT path and the fatal-error path; memoized so concurrent
+ // triggers reuse one drain instead of closing workers/connections twice.
+-export const drainAndClose = (): Promise<void> => {
++// Resolves to false when a step failed or was abandoned.
++export const drainAndClose = (): Promise<boolean> => {
+   if (!drainPromise) {
+     drainPromise = runDrainAndClose();
+   }
+   return drainPromise;
+ };
+ 
+-const runDrainAndClose = async () => {
++const runDrainAndClose = async (): Promise<boolean> => {
++  let isComplete = true;
++
++  // A step that fails or never settles must not keep the later ones from
++  // running: they flush acknowledged rows and close the other connections.
++  const runStep = async (
++    name: string,
++    timeoutMs: number | null,
++    step: () => Promise<unknown> | undefined,
++  ): Promise<boolean> => {
++    try {
++      await (timeoutMs === null ? step() : withTimeout(step(), timeoutMs));
++      return true;
++    } catch (error) {
++      isComplete = false;
++      logger.error(`Shutdown step failed, continuing: ${name}`, error);
++      return false;
++    }
++  };
++
+   setSigtermReceived();
+ 
+   server?.close();
+   logger.info("Server has been closed.");
+ 
+   // Give in-flight dispatch up to five seconds before continuing shutdown.
+-  await traceDispatcher?.drain();
++  await runStep("drain trace dispatcher", 2 * CLOSE_TIMEOUT_MS, () =>
++    traceDispatcher?.drain(),
++  );
+ 
+   // Stop batch project cleaners
+   for (const cleaner of batchProjectCleaners) {
+@@ -136,20 +187,32 @@ const runDrainAndClose = async () => {
+   abortActiveInAppAgentRuns();
+ 
+   // Shutdown workers (https://docs.bullmq.io/guide/going-to-production#gracefully-shut-down-workers)
+-  await WorkerManager.closeWorkers();
++  // No fixed limit: a healthy worker may finish long jobs for as long as the
++  // orchestrator lets it.
++  await runStep("close workers", null, closeWorkersWhileDependenciesAnswer);
+ 
+   // Shutdown background migrations
+-  await BackgroundMigrationManager.close();
++  await runStep("stop background migrations", CLOSE_TIMEOUT_MS, () =>
++    BackgroundMigrationManager.close(),
++  );
+ 
+   // Flush all pending writes to Clickhouse AFTER closing ingestion queue worker that is writing to it
+-  await ClickhouseWriter.shutdownAll();
+-  logger.info("Clickhouse writer has been shut down.");
++  const isFlushed = await runStep(
++    "flush ClickHouse writer",
++    CLICKHOUSE_FLUSH_TIMEOUT_MS,
++    async () => {
++      await ClickhouseWriter.shutdownAll();
++      logger.info("Clickhouse writer has been shut down.");
++    },
++  );
+ 
+-  await Promise.all([
+-    inAppAgentRetentionCleaner?.drain(5_000),
+-    inAppAgentIntegrityRunner?.drain(5_000),
+-    haloAutomationScheduler?.drain(5_000),
+-  ]);
++  await runStep("drain periodic runners", 2 * CLOSE_TIMEOUT_MS, () =>
++    Promise.all([
++      inAppAgentRetentionCleaner?.drain(5_000),
++      inAppAgentIntegrityRunner?.drain(5_000),
++      haloAutomationScheduler?.drain(5_000),
++    ]),
++  );
+ 
+   // Closes the shared client and every per-queue client in one pass. Each
+   // queue holds its own client; without this they stay connected, retry
+@@ -159,11 +222,109 @@ const runDrainAndClose = async () => {
+     `Redis connections have been closed (${closedRedisConnections} clients).`,
+   );
+ 
+-  await prisma.$disconnect();
+-  logger.info("Prisma connection has been closed.");
++  // An abandoned job can still finish and be acknowledged until Redis is
++  // disconnected; its rows are then in a writer created after the flush above.
++  // If that flush failed, this one would wait for the same stuck writer.
++  if (isFlushed) {
++    await runStep(
++      "flush late ClickHouse rows",
++      CLICKHOUSE_FLUSH_TIMEOUT_MS,
++      () => ClickhouseWriter.shutdownAll(),
++    );
++  }
++
++  await runStep("close Prisma connection", CLOSE_TIMEOUT_MS, async () => {
++    await prisma.$disconnect();
++    logger.info("Prisma connection has been closed.");
++  });
+ 
+   // Shutdown clickhouse connections
+-  await ClickHouseClientManager.getInstance().closeAllConnections();
++  await runStep("close ClickHouse connections", CLOSE_TIMEOUT_MS, () =>
++    ClickHouseClientManager.getInstance().closeAllConnections(),
++  );
+ 
+-  logger.info("Shutdown complete, exiting process...");
++  if (isComplete) logger.info("Shutdown complete, exiting process...");
++  return isComplete;
++};
++
++/**
++ * Waits for the running jobs, but only while the services they wait on answer.
++ * A job that waits on a silent connection never settles. Abandoned jobs stay
++ * active in Redis, and another worker picks them up as stalled.
++ */
++const closeWorkersWhileDependenciesAnswer = async (): Promise<void> => {
++  let isClosed = false;
++  const closeWorkers = WorkerManager.closeWorkers().finally(() => {
++    isClosed = true;
++  });
++
++  const watchDependencies = async (): Promise<void> => {
++    let unansweredChecks = 0;
++    while (!isClosed) {
++      await sleep(DEPENDENCY_CHECK_INTERVAL_MS);
++      if (isClosed) return;
++      const silent = await findSilentDependencies();
++      unansweredChecks = silent.length > 0 ? unansweredChecks + 1 : 0;
++      if (unansweredChecks >= MAX_UNANSWERED_CHECKS && !isClosed) {
++        throw new Error(
++          `Abandoned running jobs: no answer from ${silent.join(", ")}`,
++        );
++      }
++    }
++  };
++
++  await Promise.race([closeWorkers, watchDependencies()]);
++};
++
++// Only silence counts for ClickHouse and blob storage: an error they return
++// also reaches the jobs, which then settle. Prisma instead reports a silent
++// server as an error once it has to open a new connection.
++const dependencyProbes: Record<string, () => Promise<unknown>> = {
++  Postgres: () => prisma.$queryRaw`SELECT 1`,
++  Redis: async () => redis?.ping(),
++  ClickHouse: () => ClickHouseClientManager.getInstance().getClient({}).ping(),
++  "blob storage": () =>
++    getS3EventStorageClient(env.LANGFUSE_S3_EVENT_UPLOAD_BUCKET)
++      .listFiles(`${env.LANGFUSE_S3_EVENT_UPLOAD_PREFIX}shutdown-probe/`)
++      .catch(() => undefined),
++};
++
++const findSilentDependencies = async (): Promise<string[]> => {
++  const results = await Promise.all(
++    Object.entries(dependencyProbes).map(async ([name, probe]) => {
++      try {
++        await withTimeout(probe(), DEPENDENCY_ANSWER_TIMEOUT_MS);
++        return null;
++      } catch (error) {
++        logger.warn(`No answer from ${name} while jobs are still running`, {
++          error: error instanceof Error ? error.message : String(error),
++        });
++        return name;
++      }
++    }),
++  );
++  return results.filter((name) => name !== null);
++};
++
++const sleep = (ms: number): Promise<void> =>
++  new Promise((resolve) => setTimeout(resolve, ms));
++
++const withTimeout = async <T>(
++  promise: Promise<T> | undefined,
++  timeoutMs: number,
++): Promise<T | undefined> => {
++  let timeout: NodeJS.Timeout | undefined;
++  try {
++    return await Promise.race([
++      promise,
++      new Promise<never>((_, reject) => {
++        timeout = setTimeout(
++          () => reject(new Error(`Timed out after ${timeoutMs}ms`)),
++          timeoutMs,
++        );
++      }),
++    ]);
++  } finally {
++    clearTimeout(timeout);
++  }
+ };

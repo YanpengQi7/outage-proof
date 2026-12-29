@@ -1,0 +1,163 @@
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..7059eae 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -325,6 +325,14 @@ try:
+ except (ValueError, TypeError):
+     DATABASE_POOL_RECYCLE = 3600
+ 
++# Seconds PostgreSQL may stay silent during shutdown before the process exits without waiting for it.
++# Set to 0 to always wait.
++_shutdown_timeout_raw = os.getenv('DATABASE_SHUTDOWN_TIMEOUT', '10')
++try:
++    DATABASE_SHUTDOWN_TIMEOUT = int(_shutdown_timeout_raw) if _shutdown_timeout_raw else 10
++except (ValueError, TypeError):
++    DATABASE_SHUTDOWN_TIMEOUT = 10
++
+ DATABASE_ENABLE_SQLITE_WAL = os.getenv('DATABASE_ENABLE_SQLITE_WAL', 'True').lower() == 'true'
+ 
+ # SQLite PRAGMA tuning — these defaults are optimised for WAL-mode web-server
+diff --git a/backend/open_webui/internal/db.py b/backend/open_webui/internal/db.py
+index 9153a30..3d03b4d 100644
+--- a/backend/open_webui/internal/db.py
++++ b/backend/open_webui/internal/db.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import errno
+ import logging
+ import os
+ import re
+@@ -487,6 +488,29 @@ def get_session():
+ get_db = contextmanager(get_session)
+ 
+ 
++def is_postgres_responding() -> bool:
++    """Run a query on a new PostgreSQL connection. Blocks for as long as the server stays silent."""
++    from psycopg.conninfo import make_conninfo
++    from psycopg.pq import PGconn, Ping
++
++    # Not from the pool: an idle connection can be dead while the server is fine.
++    check_engine = _create_engine(SQLALCHEMY_DATABASE_URL, poolclass=NullPool)
++    enable_iam_token_auth(check_engine)
++    try:
++        with check_engine.connect() as conn:
++            conn.execute(text('SELECT 1'))
++        return True
++    except Exception as e:
++        # A stopped server refuses connections, so nothing is left waiting on it. The error has a line for
++        # each address tried, and one that timed out may be the frozen server.
++        attempts = [line for line in str(e).splitlines() if ' failed: ' in line]
++        if attempts and all(os.strerror(errno.ECONNREFUSED) in line for line in attempts):
++            return True
++        # Turning the connection away, e.g. for too many clients, is a response too.
++        _, params = check_engine.dialect.create_connect_args(check_engine.url)
++        return PGconn.ping(make_conninfo(**params).encode()) in (Ping.OK, Ping.REJECT)
++
++
+ # Async engine (used for all runtime database operations)
+ 
+ # psycopg (v3) speaks libpq natively — the full DATABASE_URL is passed
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..c39d9f6 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import exit_when_postgres_hangs
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -410,6 +411,7 @@ https://github.com/open-webui/open-webui
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
+     app.state.main_loop = asyncio.get_running_loop()
++    exit_when_postgres_hangs()
+ 
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+         # asyncio offloads bypass AnyIO's limiter, so configure both before the first offload.
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..bcaefcc
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,76 @@
++"""Keep an unresponsive PostgreSQL server from blocking shutdown.
++
++Uvicorn waits for open requests without a limit, and psycopg waits for the server even after its task
++is cancelled. If the server freezes while its connections stay open, both wait forever. Worker threads
++blocked in a database call cannot be interrupted at all, so the only way out is to exit the process.
++"""
++
++import logging
++import os
++import signal
++import sys
++import threading
++import time
++from queue import SimpleQueue
++
++from open_webui.env import DATABASE_SHUTDOWN_TIMEOUT
++from open_webui.internal.db import engine, is_postgres_responding
++from uvicorn.server import HANDLED_SIGNALS
++
++log = logging.getLogger(__name__)
++
++
++def _watch_postgres(signals: SimpleQueue) -> None:
++    signum = signals.get()
++    last_response = time.monotonic()
++
++    def check():
++        nonlocal last_response
++        while True:
++            # A normal shutdown is over before the first check
++            time.sleep(DATABASE_SHUTDOWN_TIMEOUT / 5)
++            try:
++                if is_postgres_responding():
++                    last_response = time.monotonic()
++            except Exception:
++                log.exception('PostgreSQL check failed during shutdown')
++
++    # The check itself blocks on a frozen server, so it needs its own thread
++    threading.Thread(target=check, name='shutdown-postgres-check', daemon=True).start()
++
++    while (remaining := last_response + DATABASE_SHUTDOWN_TIMEOUT - time.monotonic()) > 0:
++        time.sleep(remaining)
++
++    log.error(
++        'PostgreSQL has not responded for %s seconds during shutdown. Exiting without waiting for open requests.',
++        DATABASE_SHUTDOWN_TIMEOUT,
++    )
++    sys.stdout.flush()
++    os._exit(128 + signum)
++
++
++def exit_when_postgres_hangs() -> None:
++    """From the next shutdown signal on, exit once PostgreSQL stays silent for DATABASE_SHUTDOWN_TIMEOUT."""
++    if (
++        DATABASE_SHUTDOWN_TIMEOUT <= 0
++        or engine.dialect.name != 'postgresql'
++        or threading.current_thread() is not threading.main_thread()
++    ):
++        return
++
++    # Started now because starting a thread inside a signal handler can deadlock; SimpleQueue.put cannot
++    signals = SimpleQueue()
++    threading.Thread(target=_watch_postgres, args=(signals,), name='shutdown-watch', daemon=True).start()
++
++    def notify_before(handler):
++        def handle(signum, frame):
++            signals.put(signum)
++            handler(signum, frame)
++
++        return handle
++
++    for signum in HANDLED_SIGNALS:
++        handler = signal.getsignal(signum)
++        # Only follow a server that handles the signal itself; the default handlers end the process right away
++        if callable(handler) and handler is not signal.default_int_handler:
++            signal.signal(signum, notify_before(handler))

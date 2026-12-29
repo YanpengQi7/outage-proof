@@ -1,0 +1,129 @@
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..42184cc 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -325,6 +325,12 @@ try:
+ except (ValueError, TypeError):
+     DATABASE_POOL_RECYCLE = 3600
+ 
++# Seconds PostgreSQL may go without answering during shutdown before the process exits anyway. 0 disables.
++try:
++    DATABASE_SHUTDOWN_TIMEOUT = int(os.getenv('DATABASE_SHUTDOWN_TIMEOUT', '5'))
++except ValueError:
++    DATABASE_SHUTDOWN_TIMEOUT = 5
++
+ DATABASE_ENABLE_SQLITE_WAL = os.getenv('DATABASE_ENABLE_SQLITE_WAL', 'True').lower() == 'true'
+ 
+ # SQLite PRAGMA tuning — these defaults are optimised for WAL-mode web-server
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..063f162 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import exit_if_database_is_silent_on_shutdown
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -410,6 +411,7 @@ https://github.com/open-webui/open-webui
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
+     app.state.main_loop = asyncio.get_running_loop()
++    exit_if_database_is_silent_on_shutdown()
+ 
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+         # asyncio offloads bypass AnyIO's limiter, so configure both before the first offload.
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..0b16559
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,86 @@
++import logging
++import os
++import signal
++import threading
++import time
++
++from open_webui.env import DATABASE_SHUTDOWN_TIMEOUT
++from open_webui.internal.db import SQLALCHEMY_DATABASE_URL, enable_iam_token_auth
++from sqlalchemy import create_engine, text
++from sqlalchemy.engine.url import make_url
++
++log = logging.getLogger(__name__)
++
++
++def exit_if_database_is_silent_on_shutdown() -> None:
++    """Keep a PostgreSQL server that stopped answering from blocking SIGTERM and SIGINT forever.
++
++    Shutdown waits for running requests, and those wait for the database. Cancelling them does not
++    help: psycopg waits for the server to confirm the cancellation, and worker threads cannot be
++    cancelled at all. So once shutdown has begun, a thread checks that the server still answers, and
++    ends the process if it does not. While it answers, requests get all the time they need.
++
++    Call from the running server, whose signal handlers are extended here.
++    """
++    if DATABASE_SHUTDOWN_TIMEOUT <= 0 or make_url(SQLALCHEMY_DATABASE_URL).get_backend_name() != 'postgresql':
++        return
++    if threading.current_thread() is not threading.main_thread():
++        return  # Signal handlers belong to the main thread.
++
++    shutdown_started = threading.Event()
++
++    def extend(server_handler):
++        def handler(signum, frame):
++            shutdown_started.set()
++            server_handler(signum, frame)
++
++        return handler
++
++    for signum in (signal.SIGINT, signal.SIGTERM):
++        server_handler = signal.getsignal(signum)
++        if callable(server_handler):
++            signal.signal(signum, extend(server_handler))
++
++    threading.Thread(target=_watch_database, args=(shutdown_started,), name='shutdown-watch', daemon=True).start()
++
++
++def _watch_database(shutdown_started: threading.Event) -> None:
++    from psycopg.conninfo import make_conninfo
++    from psycopg.pq import PGconn, Ping
++
++    # The app's own pools may be used up by the very requests that are stuck.
++    engine = create_engine(SQLALCHEMY_DATABASE_URL, pool_size=1, max_overflow=0)
++    enable_iam_token_auth(engine)
++    conninfo = make_conninfo(**engine.dialect.create_connect_args(engine.url)[1]).encode()
++
++    def database_answers() -> bool:
++        try:
++            with engine.connect() as connection:
++                connection.execute(text('SELECT 1'))
++            return True
++        except Exception:
++            # Being turned away, for example over too many connections, is an answer too.
++            return PGconn.ping(conninfo) != Ping.NO_RESPONSE
++
++    def answers_in_time() -> bool:
++        answered = threading.Event()
++
++        def probe():
++            while not database_answers():
++                time.sleep(0.5)
++            answered.set()
++
++        threading.Thread(target=probe, name='shutdown-probe', daemon=True).start()
++        # Counted in short waits, so that a stall of this whole process does not pass for a silent database.
++        return any(answered.wait(1) for _ in range(DATABASE_SHUTDOWN_TIMEOUT))
++
++    shutdown_started.wait()
++    time.sleep(1)  # Most shutdowns are over by now.
++    while answers_in_time():
++        time.sleep(1)
++
++    log.error(
++        'PostgreSQL has not answered for %s seconds. Exiting without waiting for the requests that depend on it.',
++        DATABASE_SHUTDOWN_TIMEOUT,
++    )
++    os._exit(1)

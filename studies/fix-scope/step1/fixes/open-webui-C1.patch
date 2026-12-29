@@ -1,0 +1,151 @@
+diff --git a/backend/open_webui/env.py b/backend/open_webui/env.py
+index 6896d3f..2ab7652 100644
+--- a/backend/open_webui/env.py
++++ b/backend/open_webui/env.py
+@@ -465,6 +465,12 @@ try:
+ except (ValueError, TypeError):
+     UVICORN_WORKERS = 1
+ 
++# seconds in-flight requests get to finish on shutdown before they are cancelled; uvicorn's own CLI reads this too
++try:
++    UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN = max(int(os.getenv('UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN', '20')), 0)
++except (ValueError, TypeError):
++    UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN = 20
++
+ # tiny delta-stream frames make per-frame websocket compression CPU-bound, allow opting out (true/false)
+ UVICORN_WS_PER_MESSAGE_DEFLATE = os.getenv('UVICORN_WS_PER_MESSAGE_DEFLATE', 'True').lower() == 'true'
+ 
+diff --git a/backend/open_webui/main.py b/backend/open_webui/main.py
+index 520d98f..01d2f7d 100644
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -310,6 +310,7 @@ from open_webui.utils.plugin import install_tool_and_function_dependencies
+ from open_webui.utils.recurrence import RecurrenceEvaluationTimeout
+ from open_webui.utils.redis import get_redis_client
+ from open_webui.utils.session_pool import cleanup_response, get_client_timeout, get_session, stream_wrapper
++from open_webui.utils.shutdown import shutdown_deadline
+ from open_webui.utils.tether import can_use_tether
+ from open_webui.utils.tool_approval import (
+     ResolveToolCallForm,
+@@ -409,6 +410,7 @@ https://github.com/open-webui/open-webui
+ 
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
++    shutdown_deadline.install()
+     app.state.main_loop = asyncio.get_running_loop()
+ 
+     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
+@@ -574,8 +576,18 @@ async def lifespan(app: FastAPI):
+ 
+     yield
+ 
++    shutdown_deadline.start_cleanup()
+     await publish_event(request, EVENTS.SYSTEM_SHUTDOWN_STARTED, source='system')
+-    await app_connections.close()
++
++    # Not asyncio.wait_for(): it waits for the cancelled task, and psycopg keeps a cancelled query
++    # until PostgreSQL answers.
++    close_app_connections = asyncio.create_task(app_connections.close())
++    await asyncio.wait({close_app_connections}, timeout=5)
++    if close_app_connections.done():
++        await close_app_connections
++    else:
++        log.warning('App connections did not close in time, continuing shutdown')
++        close_app_connections.cancel()
+ 
+     # Shutdown: clean up shared resources
+     from open_webui.utils.session_pool import close_session
+diff --git a/backend/open_webui/utils/shutdown.py b/backend/open_webui/utils/shutdown.py
+new file mode 100644
+index 0000000..1ceda32
+--- /dev/null
++++ b/backend/open_webui/utils/shutdown.py
+@@ -0,0 +1,88 @@
++"""Limits how long the process takes to exit after a stop signal, whichever service stops answering."""
++
++import logging
++import os
++import queue
++import signal
++import threading
++import time
++from functools import partial
++
++from open_webui.env import UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN
++from uvicorn.server import HANDLED_SIGNALS, Server
++
++log = logging.getLogger(__name__)
++
++# Seconds to shut the app down once in-flight requests are done. With the default
++# UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN the total stays below the 30 seconds Kubernetes allows by default.
++CLEANUP_TIMEOUT = 8
++
++
++class ShutdownDeadline:
++    """Ends the process if it is still running some time after uvicorn was told to stop.
++
++    Cancelling tasks is not enough: psycopg keeps a cancelled query until the server answers, a
++    blocking Redis call can hold the event loop, and asyncio and the interpreter wait for worker
++    threads. A separate thread is the only thing none of these can hold up.
++    """
++
++    def __init__(self):
++        self.signum: int | None = None
++        # The signal handler can interrupt any code, so it must not take locks or start threads.
++        # SimpleQueue.put() is safe there.
++        self.deadlines: queue.SimpleQueue[float] = queue.SimpleQueue()
++
++    def install(self) -> None:
++        """Wrap uvicorn's signal handlers. Does nothing under another server or in a test client."""
++        if threading.current_thread() is not threading.main_thread():
++            return
++
++        handlers = {signum: signal.getsignal(signum) for signum in HANDLED_SIGNALS}
++        handlers = {
++            signum: handler
++            for signum, handler in handlers.items()
++            if isinstance(getattr(handler, '__self__', None), Server)
++        }
++        if not handlers:
++            return
++
++        threading.Thread(target=self._watch, name='shutdown-deadline', daemon=True).start()
++        for signum, handler in handlers.items():
++            # Set here so it applies to every way of starting uvicorn; an explicit value wins.
++            config = handler.__self__.config
++            if config.timeout_graceful_shutdown is None:
++                config.timeout_graceful_shutdown = UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN
++            signal.signal(signum, partial(self._handle_signal, handler))
++
++    def start_cleanup(self) -> None:
++        """In-flight requests are done, so only the cleanup time is left."""
++        if self.signum is not None:
++            self.deadlines.put(time.monotonic() + CLEANUP_TIMEOUT)
++
++    def _handle_signal(self, handler, signum, frame) -> None:
++        if self.signum is None:
++            self.signum = signum
++        graceful_timeout = handler.__self__.config.timeout_graceful_shutdown
++        self.deadlines.put(time.monotonic() + graceful_timeout + CLEANUP_TIMEOUT)
++        handler(signum, frame)
++
++    def _watch(self) -> None:
++        deadline = self.deadlines.get()
++        while (remaining := deadline - time.monotonic()) > 0:
++            try:
++                # Another signal must not extend the deadline.
++                deadline = min(deadline, self.deadlines.get(timeout=remaining))
++            except queue.Empty:
++                break
++
++        try:
++            # The stuck code may hold a logging lock, so logging must not delay the exit either.
++            message = 'Shutdown is stuck, probably on a service that stopped answering. Exiting now.'
++            reporter = threading.Thread(target=log.error, args=(message,), daemon=True)
++            reporter.start()
++            reporter.join(timeout=1)
++        finally:
++            os._exit(128 + self.signum)
++
++
++shutdown_deadline = ShutdownDeadline()

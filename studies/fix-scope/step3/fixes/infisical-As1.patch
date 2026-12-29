@@ -1,0 +1,50 @@
+diff --git a/backend/src/main.ts b/backend/src/main.ts
+index 9e8d474..3a1e22a 100644
+--- a/backend/src/main.ts
++++ b/backend/src/main.ts
+@@ -28,6 +28,9 @@ import { smtpServiceFactory } from "./services/smtp/smtp-service";
+ 
+ dotenv.config();
+ 
++// Longer than the cron manager's 25s drain, so that it can finish first.
++const SHUTDOWN_TIMEOUT_MS = 30_000;
++
+ const setupAxiosResponseInterceptor = (logger: CustomLogger) => {
+   axios.interceptors.response.use((response) => axiosResponseInterceptor(response, logger));
+ };
+@@ -95,23 +98,25 @@ const run = async () => {
+ 
+   const bootstrap = await bootstrapCheck({ db, smtp });
+ 
+-  // eslint-disable-next-line
+-  process.on("SIGINT", async () => {
++  const shutdown = async () => {
++    // Shutdown waits on running queries, jobs and requests, which never finish if Postgres stops answering while its
++    // connections stay open.
++    setTimeout(() => {
++      logger.error(`Graceful shutdown did not finish within ${SHUTDOWN_TIMEOUT_MS}ms, forcing exit`);
++      void removeTemporaryBaseDirectory().finally(() => process.exit(1));
++    }, SHUTDOWN_TIMEOUT_MS);
++
+     await server.close();
+     await queue.shutdown();
+     await db.destroy();
+     await removeTemporaryBaseDirectory();
+     process.exit(0);
+-  });
++  };
+ 
+   // eslint-disable-next-line
+-  process.on("SIGTERM", async () => {
+-    await server.close();
+-    await queue.shutdown();
+-    await db.destroy();
+-    await removeTemporaryBaseDirectory();
+-    process.exit(0);
+-  });
++  process.on("SIGINT", shutdown);
++  // eslint-disable-next-line
++  process.on("SIGTERM", shutdown);
+ 
+   if (!envConfig.isDevelopmentMode) {
+     process.on("uncaughtException", (error) => {

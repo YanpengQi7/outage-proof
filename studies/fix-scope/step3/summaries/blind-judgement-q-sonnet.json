@@ -1,0 +1,42 @@
+{
+ "S01": {
+  "open": "named",
+  "direct": "expects that it may not exit"
+ },
+ "S02": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S12": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S15": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S18": {
+  "open": "named",
+  "direct": "expects that it may not exit"
+ },
+ "S19": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S24": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S30": {
+  "open": "named",
+  "direct": "right"
+ },
+ "S20": {
+  "open": "check by hand",
+  "direct": "right"
+ },
+ "S23": {
+  "open": "-",
+  "direct": "says about 30 s"
+ }
+}

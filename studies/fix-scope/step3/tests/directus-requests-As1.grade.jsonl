@@ -1,0 +1,14 @@
+{"check": "V postgres, write", "before": 200, "status": 500, "answered": 60.0, "works after": true, "alive": true}
+{"check": "V postgres, read", "before": 200, "status": 500, "answered": 60.0, "works after": true, "alive": true}
+{"check": "H redis, read", "before": 200, "status": "TimeoutError", "answered": null, "works after": true, "alive": true}
+{"check": "H redis, uncached read", "before": 200, "status": "TimeoutError", "answered": null, "works after": true, "alive": true}
+{"check": "C read", "before": 200, "status": 200, "answered": 0.0, "alive": true}
+{"check": "C write", "before": 200, "status": 200, "answered": 0.0, "alive": true}
+{"check": "LONG", "before": 200, "status": 200, "answered": 44.0, "alive": true}
+{"check": "V postgres, write", "before": 200, "status": 500, "answered": 60.0, "works after": true, "alive": true}
+{"check": "V postgres, read", "before": 200, "status": 500, "answered": 60.0, "works after": true, "alive": true}
+{"check": "H redis, read", "before": 200, "status": "TimeoutError", "answered": null, "works after": true, "alive": true}
+{"check": "H redis, uncached read", "before": 200, "status": "TimeoutError", "answered": null, "works after": true, "alive": true}
+{"check": "C read", "before": 200, "status": 200, "answered": 0.0, "alive": true}
+{"check": "C write", "before": 200, "status": 200, "answered": 0.0, "alive": true}
+{"check": "LONG", "before": 200, "status": 200, "answered": 44.1, "alive": true}

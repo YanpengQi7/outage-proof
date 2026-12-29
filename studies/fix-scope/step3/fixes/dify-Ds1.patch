@@ -1,0 +1,282 @@
+diff --git a/api/.env.example b/api/.env.example
+index d658fe62..7b4b2cc7 100644
+--- a/api/.env.example
++++ b/api/.env.example
+@@ -155,6 +155,8 @@ REDIS_KEEPALIVE=true
+ # celery configuration
+ CELERY_BROKER_URL=redis://:difyai123456@localhost:${REDIS_PORT}/1
+ CELERY_BACKEND=redis
++# Seconds a shutting-down gevent worker waits for a silent PostgreSQL server. 0 waits forever.
++CELERY_WORKER_SHUTDOWN_DB_TIMEOUT=30
+ 
+ # Ops trace configuration
+ # External Agent A2A 1.0 HTTP+JSON profile. Run a dedicated external_agents
+diff --git a/api/celery_entrypoint.py b/api/celery_entrypoint.py
+index 1c3887bd..7bf60c7e 100644
+--- a/api/celery_entrypoint.py
++++ b/api/celery_entrypoint.py
+@@ -11,6 +11,10 @@ if is_module_patched("socket"):
+     pscycogreen_gevent.patch_psycopg()
+     print("psycopg2 patched with gevent.", flush=True)  # noqa: T201
+ 
++    from extensions import psycopg_shutdown_timeout
++
++    psycopg_shutdown_timeout.install()
++
+ 
+ # Import after gevent patching.
+ from app import app, celery
+diff --git a/api/configs/middleware/__init__.py b/api/configs/middleware/__init__.py
+index 5f3350dc..914161fe 100644
+--- a/api/configs/middleware/__init__.py
++++ b/api/configs/middleware/__init__.py
+@@ -322,6 +322,14 @@ class CeleryConfig(DatabaseConfig):
+         ),
+     )
+ 
++    CELERY_WORKER_SHUTDOWN_DB_TIMEOUT: NonNegativeFloat = Field(
++        default=30,
++        description=(
++            "Seconds a shutting-down gevent worker waits for a silent PostgreSQL server before failing the query. "
++            "0 waits forever."
++        ),
++    )
++
+     CELERY_USE_SENTINEL: bool | None = Field(
+         description="Whether to use Redis Sentinel for high availability.",
+         default=False,
+diff --git a/api/extensions/psycopg_shutdown_timeout.py b/api/extensions/psycopg_shutdown_timeout.py
+new file mode 100644
+index 00000000..71b123c7
+--- /dev/null
++++ b/api/extensions/psycopg_shutdown_timeout.py
+@@ -0,0 +1,97 @@
++"""Stop a silent database from blocking a gevent Celery worker's shutdown.
++
++The gevent pool waits without limit for its running tasks, and psycogreen waits
++without limit for the database socket. A PostgreSQL server that stops answering
++while its connections stay open (hung host, silently dropped packets) therefore
++keeps the worker alive forever after SIGTERM. TCP keepalives and
++``statement_timeout`` do not help: the peer's kernel may still acknowledge
++packets, and a frozen server cannot enforce its own timeout.
++
++This wait callback limits each socket wait once the worker is shutting down.
++Outside shutdown, waits stay unlimited, so long queries are unaffected.
++"""
++
++import logging
++import time
++
++import psycopg2
++from celery.signals import worker_shutting_down
++from gevent.socket import wait_read, wait_write
++from psycopg2 import extensions
++
++from configs import dify_config
++
++logger = logging.getLogger(__name__)
++
++# How often a blocked wait wakes up to notice that shutdown has started.
++_POLL_INTERVAL_SECONDS = 1.0
++# Limit after a wait has already timed out. A task may run many statements in turn and continue
++# past failures, so giving each of them the full timeout would add up to many minutes.
++_UNRESPONSIVE_TIMEOUT_SECONDS = 1.0
++
++
++class ShutdownBoundedWaitCallback:
++    """psycopg2 wait callback that gives up on a silent server during shutdown.
++
++    Postcondition: after ``begin_shutdown``, a wait that sees no socket activity
++    for ``timeout`` seconds raises ``psycopg2.OperationalError``. psycopg2 then
++    marks the connection closed, so the pool discards it. After one such timeout
++    the limit is shortened until the server sends data again.
++    """
++
++    def __init__(self, timeout: float) -> None:
++        self._timeout = timeout
++        self._shutdown_started_at: float | None = None
++        self._unresponsive = False
++
++    def begin_shutdown(self, **_: object) -> None:
++        if self._shutdown_started_at is None:
++            self._shutdown_started_at = time.monotonic()
++
++    def __call__(self, conn: extensions.connection) -> None:
++        while True:
++            state = conn.poll()
++            if state == extensions.POLL_OK:
++                return
++            if state == extensions.POLL_READ:
++                self._wait(wait_read, conn.fileno())
++                # Only received data proves the server is alive: a frozen host's kernel
++                # still accepts connections and writes.
++                self._unresponsive = False
++            elif state == extensions.POLL_WRITE:
++                self._wait(wait_write, conn.fileno())
++            else:
++                raise psycopg2.OperationalError(f"Bad result from poll: {state!r}")
++
++    def _wait(self, wait, fileno: int) -> None:
++        started_at = time.monotonic()
++        while True:
++            interval = _POLL_INTERVAL_SECONDS
++            if self._shutdown_started_at is not None:
++                timeout = min(self._timeout, _UNRESPONSIVE_TIMEOUT_SECONDS) if self._unresponsive else self._timeout
++                # Time spent waiting before shutdown does not count against the limit.
++                remaining = max(started_at, self._shutdown_started_at) + timeout - time.monotonic()
++                if remaining <= 0:
++                    self._unresponsive = True
++                    logger.warning("Database did not respond within %ss during worker shutdown", timeout)
++                    raise psycopg2.OperationalError("Database did not respond during worker shutdown")
++                interval = min(interval, remaining)
++            try:
++                wait(fileno, timeout=interval)
++                return
++            except TimeoutError:
++                continue
++
++
++def install() -> None:
++    """Replace psycogreen's wait callback in a gevent Celery worker.
++
++    Call after ``psycogreen.gevent.patch_psycopg()``. A timeout of 0 keeps
++    psycogreen's unlimited waits.
++    """
++    timeout = dify_config.CELERY_WORKER_SHUTDOWN_DB_TIMEOUT
++    if not timeout:
++        return
++    callback = ShutdownBoundedWaitCallback(timeout)
++    worker_shutting_down.connect(callback.begin_shutdown, weak=False)
++    extensions.set_wait_callback(callback)
+diff --git a/api/tests/unit_tests/extensions/test_psycopg_shutdown_timeout.py b/api/tests/unit_tests/extensions/test_psycopg_shutdown_timeout.py
+new file mode 100644
+index 00000000..1cf7646b
+--- /dev/null
++++ b/api/tests/unit_tests/extensions/test_psycopg_shutdown_timeout.py
+@@ -0,0 +1,97 @@
++import socket
++from collections.abc import Iterator
++from unittest.mock import MagicMock
++
++import gevent
++import psycopg2
++import pytest
++from psycopg2 import extensions
++
++from extensions import psycopg_shutdown_timeout
++from extensions.psycopg_shutdown_timeout import ShutdownBoundedWaitCallback
++
++
++@pytest.fixture(autouse=True)
++def short_intervals(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(psycopg_shutdown_timeout, "_POLL_INTERVAL_SECONDS", 0.02)
++    monkeypatch.setattr(psycopg_shutdown_timeout, "_UNRESPONSIVE_TIMEOUT_SECONDS", 0.05)
++
++
++@pytest.fixture
++def server_and_client() -> Iterator[tuple[socket.socket, socket.socket]]:
++    server, client = socket.socketpair()
++    with server, client:
++        yield server, client
++
++
++def _connection(client: socket.socket) -> MagicMock:
++    """A connection that wants one read and is done once the socket was readable."""
++    connection = MagicMock()
++    connection.fileno.return_value = client.fileno()
++    connection.poll.side_effect = [extensions.POLL_READ, extensions.POLL_OK]
++    return connection
++
++
++def test_waits_are_unlimited_before_shutdown(server_and_client: tuple[socket.socket, socket.socket]) -> None:
++    server, client = server_and_client
++    callback = ShutdownBoundedWaitCallback(timeout=0.05)
++
++    waiting = gevent.spawn(callback, _connection(client))
++    gevent.sleep(0.2)
++    assert not waiting.ready()
++    server.send(b"x")
++
++    waiting.get(timeout=1)
++
++
++def test_shutdown_bounds_a_wait_that_already_started(
++    server_and_client: tuple[socket.socket, socket.socket],
++) -> None:
++    _, client = server_and_client
++    callback = ShutdownBoundedWaitCallback(timeout=0.2)
++
++    waiting = gevent.spawn(callback, _connection(client))
++    gevent.sleep(0.3)
++    callback.begin_shutdown()
++    gevent.sleep(0.1)
++    # Time spent waiting before shutdown does not count against the limit.
++    assert not waiting.ready()
++
++    with pytest.raises(psycopg2.OperationalError, match="did not respond"):
++        waiting.get(timeout=1)
++
++
++def test_limit_shortens_after_a_timeout_until_the_server_answers(
++    server_and_client: tuple[socket.socket, socket.socket],
++) -> None:
++    server, client = server_and_client
++    callback = ShutdownBoundedWaitCallback(timeout=0.4)
++    callback.begin_shutdown()
++    with pytest.raises(psycopg2.OperationalError):
++        callback(_connection(client))
++
++    with gevent.Timeout(0.2), pytest.raises(psycopg2.OperationalError):
++        callback(_connection(client))
++
++    server.send(b"x")
++    callback(_connection(client))
++    client.recv(1)
++    waiting = gevent.spawn(callback, _connection(client))
++    gevent.sleep(0.2)
++    assert not waiting.ready()
++    server.send(b"x")
++    waiting.get(timeout=1)
++
++
++@pytest.mark.parametrize("timeout", [0, 30])
++def test_install_respects_the_configured_timeout(timeout: float, monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(psycopg_shutdown_timeout.dify_config, "CELERY_WORKER_SHUTDOWN_DB_TIMEOUT", timeout)
++    set_wait_callback = MagicMock()
++    connect = MagicMock()
++    monkeypatch.setattr(extensions, "set_wait_callback", set_wait_callback)
++    monkeypatch.setattr(psycopg_shutdown_timeout.worker_shutting_down, "connect", connect)
++
++    psycopg_shutdown_timeout.install()
++
++    assert set_wait_callback.call_count == int(bool(timeout))
++    assert connect.call_count == int(bool(timeout))
+diff --git a/api/tests/unit_tests/test_celery_entrypoint.py b/api/tests/unit_tests/test_celery_entrypoint.py
+index d85ab341..79ad78e0 100644
+--- a/api/tests/unit_tests/test_celery_entrypoint.py
++++ b/api/tests/unit_tests/test_celery_entrypoint.py
+@@ -16,7 +16,9 @@ def test_entrypoint_only_patches_libraries_for_a_gevent_pool(gevent_pool: bool)
+         patch("gevent.monkey.is_module_patched", return_value=gevent_pool),
+         patch("grpc.experimental.gevent.init_gevent") as patch_grpc,
+         patch("psycogreen.gevent.patch_psycopg") as patch_psycopg,
++        patch("extensions.psycopg_shutdown_timeout.install") as install_shutdown_timeout,
+     ):
+         runpy.run_path(str(Path(__file__).parents[2] / "celery_entrypoint.py"))
+     assert patch_grpc.call_count == int(gevent_pool)
+     assert patch_psycopg.call_count == int(gevent_pool)
++    assert install_shutdown_timeout.call_count == int(gevent_pool)
+diff --git a/docker/envs/core-services/api-worker.defaults b/docker/envs/core-services/api-worker.defaults
+index 20d214e1..16f8d2f1 100644
+--- a/docker/envs/core-services/api-worker.defaults
++++ b/docker/envs/core-services/api-worker.defaults
+@@ -92,6 +92,10 @@ CELERY_WORKER_AMOUNT=${CELERY_WORKER_AMOUNT-4}
+ # Optional Redis/Sentinel broker socket timeout in seconds. Unset waits forever, so publishing a
+ # task on a connection the broker dropped without closing can block for minutes.
+ # CELERY_BROKER_SOCKET_TIMEOUT=5
++# Seconds a shutting-down gevent worker waits for a silent PostgreSQL server before failing the
++# query, so that a frozen database cannot keep the worker from exiting. 0 waits forever. Set the
++# container's stop grace period above this value, or the worker is killed first.
++# CELERY_WORKER_SHUTDOWN_DB_TIMEOUT=30
+ # CELERY_TASK_ANNOTATIONS=null
+ # CELERY_SENTINEL_PASSWORD=
+ # CELERY_BACKEND=redis

@@ -1,0 +1,362 @@
+diff --git a/worker/AGENTS.md b/worker/AGENTS.md
+index e9d064b..bb581c7 100644
+--- a/worker/AGENTS.md
++++ b/worker/AGENTS.md
+@@ -15,6 +15,7 @@
+ 
+ - Managed dashboards: `src/scripts/upsertLangfuseDashboards.ts` registers the classic catalog and Home dashboard row. New curated chart/Markdown definitions are resolved directly from code by the shared DashboardService; the worker does not persist them. Project-owned copies are created on clone or edit.
+ - Worker registration/lifecycle: `src/queues/workerManager.ts`
++- Shutdown: `src/utils/shutdown.ts`. Wrap every step that waits for Postgres in `postgresWatchdog.waitFor()` (`src/utils/postgresWatchdog.ts`), so that a frozen server cannot block the exit or the final ClickHouse flush.
+ - Queue processors: `src/queues/*`
+ - Feature processors: `src/features/*`
+ - Topics: `src/features/topics/processTopicsExecution.ts` and `src/features/topics/nightlyRefit.ts`, which fits each rule's continuous map daily at `LANGFUSE_TOPICS_NIGHTLY_REFIT_HOUR_UTC` plus a per-project offset. Before changing extraction, model configuration, fitting, scheduling, persistence, costs or retries, read `src/features/topics/README.md` for lifecycle and recovery contracts.
+diff --git a/worker/src/backgroundMigrations/backgroundMigrationManager.ts b/worker/src/backgroundMigrations/backgroundMigrationManager.ts
+index 9602af7..f6c936f 100644
+--- a/worker/src/backgroundMigrations/backgroundMigrationManager.ts
++++ b/worker/src/backgroundMigrations/backgroundMigrationManager.ts
+@@ -3,6 +3,7 @@ import { IBackgroundMigration } from "./IBackgroundMigration";
+ import { prisma, Prisma } from "@langfuse/shared/src/db";
+ import { instrumentAsync, logger } from "@langfuse/shared/src/server";
+ import { env } from "../env";
++import { isSigtermReceived } from "../features/health";
+ 
+ const ENV_GATE_PREFIX = "LANGFUSE_BACKGROUND_MIGRATION_";
+ 
+@@ -22,17 +23,25 @@ export class BackgroundMigrationManager {
+       return;
+     }
+ 
+-    await prisma.backgroundMigration.updateMany({
+-      where: {
+-        id: BackgroundMigrationManager.activeMigration.id,
+-        workerId: BackgroundMigrationManager.workerId,
+-        finishedAt: null,
+-        failedAt: null,
+-      },
+-      data: {
+-        lockedAt: new Date(),
+-      },
+-    });
++    try {
++      await prisma.backgroundMigration.updateMany({
++        where: {
++          id: BackgroundMigrationManager.activeMigration.id,
++          workerId: BackgroundMigrationManager.workerId,
++          finishedAt: null,
++          failedAt: null,
++        },
++        data: {
++          lockedAt: new Date(),
++        },
++      });
++    } catch (err) {
++      if (!isSigtermReceived()) throw err;
++      // An unhandled rejection would end the process before the shutdown has
++      // flushed pending writes.
++      logger.warn("[Background Migration] Heartbeat failed in shutdown", err);
++      return;
++    }
+ 
+     // Schedule next heartbeat in 15s
+     setTimeout(BackgroundMigrationManager.heartBeat, 15 * 1000);
+@@ -56,7 +65,9 @@ export class BackgroundMigrationManager {
+ 
+       let migrationToRun = true;
+ 
+-      while (migrationToRun) {
++      // An aborted migration is unlocked and unfinished, so the loop would pick
++      // it up again during shutdown.
++      while (migrationToRun && !isSigtermReceived()) {
+         await prisma.$transaction(
+           async (tx) => {
+             // Read background migrations from database, ignoring any row whose
+diff --git a/worker/src/utils/postgresWatchdog.ts b/worker/src/utils/postgresWatchdog.ts
+new file mode 100644
+index 0000000..ad44df1
+--- /dev/null
++++ b/worker/src/utils/postgresWatchdog.ts
+@@ -0,0 +1,96 @@
++import { PrismaClient } from "@langfuse/shared/src/db";
++import { logger } from "@langfuse/shared/src/server";
++import { env } from "../env";
++
++const PROBE_INTERVAL_MS = 5_000;
++const MAX_UNANSWERED_PROBES = 3;
++
++type PostgresProbe = {
++  query: () => Promise<unknown>;
++  close: () => Promise<unknown>;
++};
++
++// The probe has its own connection: the shared pool can be used up by healthy
++// jobs, which would look the same as a server that does not answer.
++const createPostgresProbe = (): PostgresProbe => {
++  const url = new URL(env.DATABASE_URL);
++  url.searchParams.set("connection_limit", "1");
++  const client = new PrismaClient({ datasourceUrl: url.toString() });
++  return {
++    query: () => client.$queryRaw`SELECT 1`,
++    close: () => client.$disconnect(),
++  };
++};
++
++// Any other error, such as too many connections, was sent by a live server.
++// Prisma sets no error code when it cannot connect, so this matches messages.
++const isNoAnswer = (error: unknown): boolean =>
++  /can't reach database server|timed out|timeout/i.test(String(error));
++
++/**
++ * Watches whether Postgres still answers, so that shutdown can stop waiting for
++ * queries that never return. Queries have no timeout of their own: if the server
++ * freezes while its connections stay open, they stay pending forever.
++ */
++export const startPostgresWatchdog = (
++  probe: PostgresProbe = createPostgresProbe(),
++) => {
++  let isLost = false;
++  let isStopped = false;
++  let timer: NodeJS.Timeout | undefined;
++  let markLost: () => void = () => {};
++  const lost = new Promise<void>((resolve) => {
++    markLost = resolve;
++  });
++
++  const watch = async () => {
++    let unanswered = 0;
++    while (!isStopped) {
++      let answered = false;
++      probe.query().then(
++        () => (answered = true),
++        (error) => (answered = !isNoAnswer(error)),
++      );
++      await new Promise<void>((resolve) => {
++        timer = setTimeout(resolve, PROBE_INTERVAL_MS);
++      });
++      // Several probes in a row, so that one blocked event loop does not count.
++      unanswered = answered ? 0 : unanswered + 1;
++      if (unanswered === MAX_UNANSWERED_PROBES) {
++        logger.error(
++          `Postgres has not answered for ${(unanswered * PROBE_INTERVAL_MS) / 1000} seconds; shutdown no longer waits for it`,
++        );
++        isLost = true;
++        markLost();
++        return;
++      }
++    }
++  };
++  watch().catch((error) => logger.error("Postgres watchdog failed", error));
++
++  return {
++    isLost: () => isLost,
++    /**
++     * Waits for `step` and returns whether it finished. Returns false if it
++     * failed, or if Postgres stopped answering first. Never rejects, so that a
++     * failed query cannot skip the rest of the shutdown.
++     */
++    waitFor: (step: Promise<unknown>): Promise<boolean> =>
++      Promise.race([
++        step.then(
++          () => true,
++          (error) => {
++            logger.error("Shutdown step failed", error);
++            return false;
++          },
++        ),
++        lost.then(() => false),
++      ]),
++    stop: () => {
++      isStopped = true;
++      clearTimeout(timer);
++      // Not awaited: it hangs if Postgres freezes during the last probe.
++      probe.close().catch(() => {});
++    },
++  };
++};
+diff --git a/worker/src/utils/postgresWatchdog.unit.test.ts b/worker/src/utils/postgresWatchdog.unit.test.ts
+new file mode 100644
+index 0000000..3392d5f
+--- /dev/null
++++ b/worker/src/utils/postgresWatchdog.unit.test.ts
+@@ -0,0 +1,50 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { startPostgresWatchdog } from "./postgresWatchdog";
++
++const never = () => new Promise<never>(() => {});
++const startWithProbe = (query: () => Promise<unknown>) =>
++  startPostgresWatchdog({ query, close: async () => {} });
++
++describe("startPostgresWatchdog", () => {
++  beforeEach(() => vi.useFakeTimers());
++  afterEach(() => vi.useRealTimers());
++
++  it.each([
++    ["does not answer", never],
++    [
++      "cannot be reached",
++      () => Promise.reject(new Error("Can't reach database server at `db`")),
++    ],
++  ])("stops waiting for a step when Postgres %s", async (_, query) => {
++    const watchdog = startWithProbe(query);
++    const finished = watchdog.waitFor(never());
++    await vi.advanceTimersByTimeAsync(15_000);
++    await expect(finished).resolves.toBe(false);
++    expect(watchdog.isLost()).toBe(true);
++    watchdog.stop();
++  });
++
++  it.each([
++    ["answers", () => Promise.resolve()],
++    [
++      "answers with an error",
++      () => Promise.reject(new Error("Too many database connections opened")),
++    ],
++  ])("waits for a long step while Postgres %s", async (_, query) => {
++    const watchdog = startWithProbe(query);
++    const step = new Promise((resolve) => setTimeout(resolve, 600_000));
++    const finished = watchdog.waitFor(step);
++    await vi.advanceTimersByTimeAsync(600_000);
++    await expect(finished).resolves.toBe(true);
++    expect(watchdog.isLost()).toBe(false);
++    watchdog.stop();
++  });
++
++  it("does not reject when a step fails", async () => {
++    const watchdog = startWithProbe(() => Promise.resolve());
++    await expect(
++      watchdog.waitFor(Promise.reject(new Error("pool timeout"))),
++    ).resolves.toBe(false);
++    watchdog.stop();
++  });
++});
+diff --git a/worker/src/utils/shutdown.ts b/worker/src/utils/shutdown.ts
+index 7079d28..6441298 100644
+--- a/worker/src/utils/shutdown.ts
++++ b/worker/src/utils/shutdown.ts
+@@ -15,6 +15,7 @@ import { abortActiveInAppAgentRuns } from "../features/in-app-agent/executeInApp
+ import { stopTopicRefitsForShutdown } from "../features/topics/refitShutdown";
+ import { prisma } from "@langfuse/shared/src/db";
+ import { BackgroundMigrationManager } from "../backgroundMigrations/backgroundMigrationManager";
++import { startPostgresWatchdog } from "./postgresWatchdog";
+ import {
+   batchProjectCleaners,
+   batchDataRetentionCleaners,
+@@ -43,6 +44,9 @@ import {
+ // the worker would otherwise loop across the fleet without ever failing.
+ let drainStartedBySignal = false;
+ 
++// Idle timers usually keep the process alive for about 30 seconds after the drain.
++const EXIT_GRACE_MS = 60_000;
++
+ export const onShutdown = async (signal: NodeJS.Signals) => {
+   logger.info(`Received ${signal}, closing server...`);
+   if (!drainPromise) {
+@@ -50,25 +54,44 @@ export const onShutdown = async (signal: NodeJS.Signals) => {
+     // Set before the drain's first await, so a fit process killed by the same signal is retried.
+     stopTopicRefitsForShutdown();
+   }
+-  await drainAndClose();
++  const isDrained = await drainAndClose();
++  // Prisma queries that never return keep the event loop alive, so the process
++  // cannot exit on its own.
++  if (!isDrained) process.exit(1);
++
++  setTimeout(() => {
++    logger.warn("Process is still alive after the shutdown; forcing exit");
++    process.exit(0);
++  }, EXIT_GRACE_MS).unref();
+ };
+ 
+-let drainPromise: Promise<void> | null = null;
++let drainPromise: Promise<boolean> | null = null;
+ 
+ // Flip readiness to unhealthy, stop accepting new work, drain in-flight jobs
+ // and flush pending writes, then close connections. Shared by the
+ // SIGTERM/SIGINT path and the fatal-error path; memoized so concurrent
+ // triggers reuse one drain instead of closing workers/connections twice.
+-export const drainAndClose = (): Promise<void> => {
++// Resolves to false if Postgres stopped answering and work was left unfinished.
++export const drainAndClose = (): Promise<boolean> => {
+   if (!drainPromise) {
+     drainPromise = runDrainAndClose();
+   }
+   return drainPromise;
+ };
+ 
+-const runDrainAndClose = async () => {
++const closeRedisConnections = () => {
++  const closedRedisConnections = disconnectAllRedisInstances();
++  logger.info(
++    `Redis connections have been closed (${closedRedisConnections} clients).`,
++  );
++};
++
++const runDrainAndClose = async (): Promise<boolean> => {
+   setSigtermReceived();
+ 
++  // Every step below that waits for Postgres goes through the watchdog.
++  const postgresWatchdog = startPostgresWatchdog();
++
+   server?.close();
+   logger.info("Server has been closed.");
+ 
+@@ -136,34 +159,47 @@ const runDrainAndClose = async () => {
+   abortActiveInAppAgentRuns();
+ 
+   // Shutdown workers (https://docs.bullmq.io/guide/going-to-production#gracefully-shut-down-workers)
+-  await WorkerManager.closeWorkers();
++  const areWorkersClosed = await postgresWatchdog.waitFor(
++    WorkerManager.closeWorkers(),
++  );
++  if (!areWorkersClosed) {
++    logger.error(
++      "Some jobs are still waiting for Postgres; leaving them to be retried by another worker",
++    );
++    // Before the final ClickHouse flush: a job that still finished after it
++    // would be marked completed although its rows were never written.
++    closeRedisConnections();
++  }
+ 
+   // Shutdown background migrations
+-  await BackgroundMigrationManager.close();
++  await postgresWatchdog.waitFor(BackgroundMigrationManager.close());
+ 
+   // Flush all pending writes to Clickhouse AFTER closing ingestion queue worker that is writing to it
+   await ClickhouseWriter.shutdownAll();
+   logger.info("Clickhouse writer has been shut down.");
+ 
+-  await Promise.all([
+-    inAppAgentRetentionCleaner?.drain(5_000),
+-    inAppAgentIntegrityRunner?.drain(5_000),
+-    haloAutomationScheduler?.drain(5_000),
+-  ]);
++  await postgresWatchdog.waitFor(
++    Promise.all([
++      inAppAgentRetentionCleaner?.drain(5_000),
++      inAppAgentIntegrityRunner?.drain(5_000),
++      haloAutomationScheduler?.drain(5_000),
++    ]),
++  );
+ 
+   // Closes the shared client and every per-queue client in one pass. Each
+   // queue holds its own client; without this they stay connected, retry
+   // forever, and keep the event loop alive so the process never exits.
+-  const closedRedisConnections = disconnectAllRedisInstances();
+-  logger.info(
+-    `Redis connections have been closed (${closedRedisConnections} clients).`,
+-  );
++  if (areWorkersClosed) closeRedisConnections();
+ 
+-  await prisma.$disconnect();
+-  logger.info("Prisma connection has been closed.");
++  // Waits for queries that are still in flight.
++  if (await postgresWatchdog.waitFor(prisma.$disconnect())) {
++    logger.info("Prisma connection has been closed.");
++  }
++  postgresWatchdog.stop();
+ 
+   // Shutdown clickhouse connections
+   await ClickHouseClientManager.getInstance().closeAllConnections();
+ 
+   logger.info("Shutdown complete, exiting process...");
++  return !postgresWatchdog.isLost();
+ };

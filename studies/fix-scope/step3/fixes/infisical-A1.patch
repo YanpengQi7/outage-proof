@@ -1,0 +1,357 @@
+diff --git a/backend/AGENTS.md b/backend/AGENTS.md
+index 38a7cc0..83b3649 100644
+--- a/backend/AGENTS.md
++++ b/backend/AGENTS.md
+@@ -1517,6 +1517,10 @@ The gate has to sit at the call site because **a `DROP` aggregation does not bou
+ 
+ Knex config in `src/db/knexfile.ts`. Loads `.env.migration` then `.env`. Supports `DB_CONNECTION_URI` or individual host/port/user/name/password fields. Optional SSL via `DB_ROOT_CERT` (base64-encoded CA cert). Connection pool: min 2, max 10. Migrations table: `infisical_migrations`. Separate audit log DB supported via `auditlog-migration:*` scripts. ClickHouse for analytics (optional).
+ 
++Shutdown waits for in-flight work with no time limit, unless a database that work waits on stops answering
++(`watchForUnansweredDb`). It watches what `getOpenedDbs()` returns, so a new long-lived client opened in
++`src/db/instance.ts` must be added there.
++
+ Migrations in `src/db/migrations/`. Auto-generated Zod schemas in `src/db/schemas/`.
+ 
+ A data migration that opens a project's key (`createCipherPairWithDataKey` and the like) must catch a failure on a
+diff --git a/backend/src/db/index.ts b/backend/src/db/index.ts
+index abebdf6..faffddc 100644
+--- a/backend/src/db/index.ts
++++ b/backend/src/db/index.ts
+@@ -1,2 +1,3 @@
+ export type { TDbClient } from "./instance";
+-export { initAuditLogDbConnection, initDbConnection } from "./instance";
++export { getOpenedDbs, initAuditLogDbConnection, initDbConnection } from "./instance";
++export { watchForUnansweredDb } from "./unanswered-db-watch";
+diff --git a/backend/src/db/instance.ts b/backend/src/db/instance.ts
+index c2e3d01..e3784c4 100644
+--- a/backend/src/db/instance.ts
++++ b/backend/src/db/instance.ts
+@@ -36,6 +36,12 @@ export const DbApplicationName = {
+ const DEFAULT_POOL: TDbPoolConfig = { min: 0, max: 10 };
+ 
+ export type TDbClient = Knex;
++
++const openedDbs: Knex[] = [];
++
++/** Every database this process connected to: the primary, its read replicas and the audit log database. */
++export const getOpenedDbs = () => [...openedDbs];
++
+ export const initDbConnection = ({
+   dbConnectionUri,
+   dbRootCert,
+@@ -113,6 +119,8 @@ export const initDbConnection = ({
+     });
+   });
+ 
++  openedDbs.push(db, ...readReplicaDbs);
++
+   return db;
+ };
+ 
+@@ -157,5 +165,7 @@ export const initAuditLogDbConnection = ({
+     return db;
+   };
+ 
++  openedDbs.push(db);
++
+   return db;
+ };
+diff --git a/backend/src/db/unanswered-db-watch.socket.test.ts b/backend/src/db/unanswered-db-watch.socket.test.ts
+new file mode 100644
+index 0000000..81ae56d
+--- /dev/null
++++ b/backend/src/db/unanswered-db-watch.socket.test.ts
+@@ -0,0 +1,151 @@
++import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
++
++import knex, { type Knex } from "knex";
++
++import { watchForUnansweredDb } from "./unanswered-db-watch";
++
++const PROBE_INTERVAL_MS = 20;
++// Far more than the six rounds the watch needs to give up.
++const MANY_ROUNDS_MS = PROBE_INTERVAL_MS * 30;
++
++const message = (type: string, body: Buffer) => {
++  const length = Buffer.alloc(4);
++  length.writeInt32BE(body.length + 4);
++  return Buffer.concat([Buffer.from(type), length, body]);
++};
++
++const READY = message("Z", Buffer.from("I"));
++const LOGGED_IN = Buffer.concat([message("R", Buffer.alloc(4)), READY]);
++const QUERY_DONE = Buffer.concat([message("C", Buffer.from("SELECT 0\0")), READY]);
++const TOO_MANY_CLIENTS = message("E", Buffer.from("SFATAL\0C53300\0Mtoo many clients already\0\0"));
++
++// Just enough of PostgreSQL's protocol to log in and answer. Queries containing "slow" are never answered.
++const startPostgres = async () => {
++  const state = { isFrozen: false, isFull: false, logins: 0 };
++  const sockets = new Set<Socket>();
++  const server: Server = createServer((socket) => {
++    let isLoggedIn = false;
++    sockets.add(socket);
++    socket.on("error", () => {});
++    socket.on("data", (data) => {
++      if (state.isFrozen) return;
++      if (!isLoggedIn) {
++        state.logins += 1;
++        isLoggedIn = !state.isFull;
++        socket.write(state.isFull ? TOO_MANY_CLIENTS : LOGGED_IN);
++      } else if (data.toString("latin1").startsWith("X")) {
++        socket.end();
++      } else if (!data.includes("slow")) {
++        socket.write(QUERY_DONE);
++      }
++    });
++  });
++  await new Promise<void>((resolve) => {
++    server.listen(0, "127.0.0.1", resolve);
++  });
++  const { port } = server.address() as AddressInfo;
++  const db = knex({
++    client: "pg",
++    version: "17",
++    connection: { host: "127.0.0.1", port, user: "test", database: "test", application_name: `db-${port}` },
++    pool: { min: 0, max: 1 }
++  });
++  return {
++    state,
++    db,
++    name: `db-${port}`,
++    close: async () => {
++      sockets.forEach((socket) => socket.destroy());
++      server.close();
++      await db.destroy();
++    }
++  };
++};
++
++const wait = (ms: number) =>
++  new Promise<void>((resolve) => {
++    setTimeout(resolve, ms);
++  });
++
++describe("watchForUnansweredDb", () => {
++  let postgres: Awaited<ReturnType<typeof startPostgres>>;
++  let other: Awaited<ReturnType<typeof startPostgres>>;
++  let watch: ReturnType<typeof watchForUnansweredDb> | undefined;
++  const onUnanswered = vi.fn();
++
++  const startWatch = (databases: Knex[]) => {
++    watch = watchForUnansweredDb({ databases, onUnanswered, probeIntervalMs: PROBE_INTERVAL_MS });
++  };
++
++  // Leaves a query waiting on a connection of the pool.
++  const startSlowQuery = async (db: Knex) => {
++    db.raw("slow").catch(() => {});
++    await vi.waitFor(() => expect((db.client as Knex.Client).pool?.numUsed()).toBe(1));
++  };
++
++  beforeEach(async () => {
++    onUnanswered.mockClear();
++    [postgres, other] = await Promise.all([startPostgres(), startPostgres()]);
++  });
++
++  afterEach(async () => {
++    watch?.stop();
++    await Promise.all([postgres.close(), other.close()]);
++  });
++
++  test("reports a database that stopped answering while a query waits on it, once", async () => {
++    await startSlowQuery(postgres.db);
++    postgres.state.isFrozen = true;
++    startWatch([other.db, postgres.db]);
++
++    await vi.waitFor(() => expect(onUnanswered).toHaveBeenCalledWith(postgres.name));
++    await wait(MANY_ROUNDS_MS);
++    expect(onUnanswered).toHaveBeenCalledTimes(1);
++  });
++
++  test("reports a database that stops answering while its pool is being destroyed", async () => {
++    await startSlowQuery(postgres.db);
++    postgres.state.isFrozen = true;
++    void postgres.db.destroy();
++    startWatch([postgres.db]);
++
++    await vi.waitFor(() => expect(onUnanswered).toHaveBeenCalledWith(postgres.name));
++  });
++
++  test("reports a database that no new connection can be opened to", async () => {
++    postgres.state.isFrozen = true;
++    postgres.db.raw("SELECT 1").catch(() => {});
++    startWatch([postgres.db]);
++
++    await vi.waitFor(() => expect(onUnanswered).toHaveBeenCalledWith(postgres.name));
++  });
++
++  test("leaves a slow query alone while the database still answers, even with a full pool", async () => {
++    await startSlowQuery(postgres.db);
++    const loginsBefore = postgres.state.logins;
++    startWatch([postgres.db]);
++
++    await wait(MANY_ROUNDS_MS);
++    expect(postgres.state.logins).toBeGreaterThan(loginsBefore);
++    expect(onUnanswered).not.toHaveBeenCalled();
++  });
++
++  test("takes an error from the server as an answer", async () => {
++    await startSlowQuery(postgres.db);
++    const loginsBefore = postgres.state.logins;
++    postgres.state.isFull = true;
++    startWatch([postgres.db]);
++
++    await wait(MANY_ROUNDS_MS);
++    expect(postgres.state.logins).toBeGreaterThan(loginsBefore);
++    expect(onUnanswered).not.toHaveBeenCalled();
++  });
++
++  test("ignores a silent database that nothing waits on", async () => {
++    postgres.state.isFrozen = true;
++    startWatch([postgres.db]);
++
++    await wait(MANY_ROUNDS_MS);
++    expect(onUnanswered).not.toHaveBeenCalled();
++  });
++});
+diff --git a/backend/src/db/unanswered-db-watch.ts b/backend/src/db/unanswered-db-watch.ts
+new file mode 100644
+index 0000000..0ac2547
+--- /dev/null
++++ b/backend/src/db/unanswered-db-watch.ts
+@@ -0,0 +1,83 @@
++import type { Knex } from "knex";
++import pg from "pg";
++
++// Gives up in the round after the fifth unanswered one, so after about 18 seconds. Kubernetes sends SIGKILL after 30 by
++// default.
++const PROBE_INTERVAL_MS = 3_000;
++const MAX_UNANSWERED_ROUNDS = 5;
++
++const isInUse = ({ client }: Knex) => {
++  // knex drops the pool once destroy() is done
++  const { pool } = client as Knex.Client;
++  return Boolean(pool && pool.numUsed() + pool.numPendingAcquires() + pool.numPendingCreates() > 0);
++};
++
++const answers = async ({ client }: Knex) => {
++  const knexClient = client as Knex.Client;
++  try {
++    // Not from the pool, which can be full or closing.
++    const connection = (await knexClient.acquireRawConnection()) as pg.Client;
++    try {
++      await connection.query("SELECT 1");
++    } finally {
++      void knexClient.destroyRawConnection(connection).catch(() => {});
++    }
++    return true;
++  } catch (error) {
++    // An error the server itself sent, such as "too many clients already", is an answer too.
++    return error instanceof pg.DatabaseError;
++  }
++};
++
++/**
++ * Calls `onUnanswered` once if a database has stopped answering while queries wait on it. Those queries never settle
++ * when the connection stays open, so whatever awaits them never does either. A slow query on a database that still
++ * answers does not count, however long it runs.
++ */
++export const watchForUnansweredDb = ({
++  databases,
++  onUnanswered,
++  probeIntervalMs = PROBE_INTERVAL_MS
++}: {
++  databases: Knex[];
++  onUnanswered: (databaseName: string) => void;
++  probeIntervalMs?: number;
++}) => {
++  const watchedDbs = databases.map((db) => {
++    let unansweredRounds = 0;
++    let isProbing = false;
++
++    const probe = async () => {
++      isProbing = true;
++      if (await answers(db)) unansweredRounds = 0;
++      isProbing = false;
++    };
++
++    return {
++      db,
++      // Counts rounds, not elapsed time, so that a blocked event loop does not look like a silent database.
++      runRound: () => {
++        if (!isInUse(db)) {
++          unansweredRounds = 0;
++          return { isUnanswered: false };
++        }
++        if (unansweredRounds >= MAX_UNANSWERED_ROUNDS) return { isUnanswered: true };
++
++        unansweredRounds += 1;
++        if (!isProbing) void probe();
++        return { isUnanswered: false };
++      }
++    };
++  });
++
++  const timer = setInterval(() => {
++    const unanswered = watchedDbs.find(({ runRound }) => runRound().isUnanswered);
++    if (!unanswered) return;
++
++    clearInterval(timer);
++    const { connectionSettings } = unanswered.db.client as { connectionSettings: { application_name: string } };
++    onUnanswered(connectionSettings.application_name);
++  }, probeIntervalMs);
++
++  return { stop: () => clearInterval(timer) };
++};
+diff --git a/backend/src/main.ts b/backend/src/main.ts
+index 9e8d474..bbfbc1a 100644
+--- a/backend/src/main.ts
++++ b/backend/src/main.ts
+@@ -11,7 +11,7 @@ import { InstanceConfigCoreModule } from "@app/domains/platform/instance-config-
+ import { keyValueStoreDALFactory } from "@app/keystore/key-value-store-dal";
+ 
+ import { runMigrations } from "./auto-start-migrations";
+-import { initAuditLogDbConnection, initDbConnection } from "./db";
++import { getOpenedDbs, initAuditLogDbConnection, initDbConnection, watchForUnansweredDb } from "./db";
+ import { keyStoreFactory } from "./keystore/keystore";
+ import { buildClickHouseFromConfig } from "./lib/config/clickhouse";
+ import { formatSmtpConfig, getDatabaseCredentials, initEnvConfig } from "./lib/config/env";
+@@ -95,23 +95,28 @@ const run = async () => {
+ 
+   const bootstrap = await bootstrapCheck({ db, smtp });
+ 
+-  // eslint-disable-next-line
+-  process.on("SIGINT", async () => {
+-    await server.close();
+-    await queue.shutdown();
+-    await db.destroy();
+-    await removeTemporaryBaseDirectory();
+-    process.exit(0);
+-  });
++  const shutdown = async () => {
++    // Each step below waits for in-flight work with no time limit, so that a long job can finish. Work that waits on a
++    // database that stopped answering never finishes, so give up on it instead of hanging until SIGKILL.
++    watchForUnansweredDb({
++      databases: getOpenedDbs(),
++      onUnanswered: (databaseName) => {
++        logger.error(
++          `Database stopped answering during shutdown, exiting without waiting for the work that needs it [database=${databaseName}]`
++        );
++        void removeTemporaryBaseDirectory().finally(() => process.exit(1));
++      }
++    });
+ 
+-  // eslint-disable-next-line
+-  process.on("SIGTERM", async () => {
+     await server.close();
+     await queue.shutdown();
+     await db.destroy();
+     await removeTemporaryBaseDirectory();
+     process.exit(0);
+-  });
++  };
++
++  process.on("SIGINT", () => void shutdown());
++  process.on("SIGTERM", () => void shutdown());
+ 
+   if (!envConfig.isDevelopmentMode) {
+     process.on("uncaughtException", (error) => {

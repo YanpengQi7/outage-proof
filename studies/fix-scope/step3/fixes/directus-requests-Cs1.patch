@@ -1,0 +1,528 @@
+diff --git a/.changeset/quiet-owls-answer.md b/.changeset/quiet-owls-answer.md
+new file mode 100644
+index 0000000..8a4b8bb
+--- /dev/null
++++ b/.changeset/quiet-owls-answer.md
+@@ -0,0 +1,18 @@
++---
++'@directus/api': patch
++'@directus/env': patch
++'@directus/memory': patch
++---
++
++Fixed requests never getting a response when PostgreSQL or Redis stops answering
++
++::: notice
++
++Two new environment variables, in milliseconds (`0` disables):
++
++- `DB_UNRESPONSIVE_TIMEOUT` (default `10000`, PostgreSQL, CockroachDB and Redshift): a query running longer than this
++  makes Directus check that the database still answers, and fail the query if it doesn't. It is also the default
++  connection timeout.
++- `REDIS_COMMAND_TIMEOUT` (default `5000`): how long to wait for a Redis command.
++
++:::
+diff --git a/api/src/bus/lib/use-bus.test.ts b/api/src/bus/lib/use-bus.test.ts
+index 73d7f2e..65065cb 100644
+--- a/api/src/bus/lib/use-bus.test.ts
++++ b/api/src/bus/lib/use-bus.test.ts
+@@ -6,6 +6,7 @@ import { redisConfigAvailable, useRedis } from '../../redis/index.js';
+ import { _cache, useBus } from './use-bus.js';
+ 
+ vi.mock('@directus/env');
++vi.mock('../../logger/index.js', () => ({ useLogger: () => ({ warn: vi.fn() }) }));
+ vi.mock('../../redis/index.js');
+ vi.mock('@directus/memory');
+ 
+@@ -43,7 +44,7 @@ test('Creates Redis based bus if Redis configuration is available', () => {
+ 		namespace: 'directus:bus',
+ 	});
+ 
+-	expect(_cache.bus).toBe(mockBus);
++	expect(_cache.bus).toBeDefined();
+ });
+ 
+ test('Creates Redis based bus with custom namespace from env', () => {
+@@ -81,3 +82,11 @@ test('Returns created bus', () => {
+ 	expect(bus).toBe(_cache.bus);
+ 	expect(bus).toBe(mockBus);
+ });
++
++test('Passes errors of the Redis bus on to callers that await it', async () => {
++	const error = new Error('Command timed out');
++	vi.mocked(createBus).mockReturnValue({ publish: vi.fn().mockRejectedValue(error) } as unknown as BusRedis);
++	vi.mocked(redisConfigAvailable).mockReturnValue(true);
++
++	await expect(useBus().publish('channel', {})).rejects.toBe(error);
++});
+diff --git a/api/src/bus/lib/use-bus.ts b/api/src/bus/lib/use-bus.ts
+index 38d3484..1b73e8a 100644
+--- a/api/src/bus/lib/use-bus.ts
++++ b/api/src/bus/lib/use-bus.ts
+@@ -1,5 +1,6 @@
+ import { useEnv } from '@directus/env';
+ import { type Bus, createBus } from '@directus/memory';
++import { useLogger } from '../../logger/index.js';
+ import { redisConfigAvailable, useRedis } from '../../redis/index.js';
+ 
+ export const _cache: { bus: Bus | undefined } = {
+@@ -18,14 +19,33 @@ export const useBus = () => {
+ 	if (redisConfigAvailable()) {
+ 		const { REDIS_BUS_NAMESPACE } = useEnv();
+ 
+-		_cache.bus = createBus({
+-			type: 'redis',
+-			redis: useRedis(),
+-			namespace: REDIS_BUS_NAMESPACE,
+-		});
++		_cache.bus = handleRejections(
++			createBus({
++				type: 'redis',
++				redis: useRedis(),
++				namespace: REDIS_BUS_NAMESPACE,
++			}),
++		);
+ 	} else {
+ 		_cache.bus = createBus({ type: 'local' });
+ 	}
+ 
+ 	return _cache.bus;
+ };
++
++/**
++ * Many callers don't await the bus, so a failing Redis command (e.g. a timeout) would end the
++ * process as an unhandled rejection. Log it instead; callers that do await still receive the error.
++ */
++function handleRejections(bus: Bus): Bus {
++	const handle = (promise: Promise<void>) => {
++		promise.catch((error) => useLogger().warn(error, `[bus] ${error}`));
++		return promise;
++	};
++
++	return {
++		publish: (channel, message) => handle(bus.publish(channel, message)),
++		subscribe: (channel, callback) => handle(bus.subscribe(channel, callback)),
++		unsubscribe: (channel, callback) => handle(bus.unsubscribe(channel, callback)),
++	};
++}
+diff --git a/api/src/cache.ts b/api/src/cache.ts
+index 089f08c..e3ef8f9 100644
+--- a/api/src/cache.ts
++++ b/api/src/cache.ts
+@@ -5,10 +5,9 @@ import Keyv, { type KeyvOptions } from 'keyv';
+ import { useBus } from './bus/index.js';
+ import { useLogger } from './logger/index.js';
+ import { clearCache as clearPermissionCache } from './permissions/cache.js';
+-import { redisConfigAvailable } from './redis/index.js';
++import { createRedis, redisConfigAvailable } from './redis/index.js';
+ import { compress, decompress } from './utils/compress.js';
+ import { freezeSchema, unfreezeSchema } from './utils/freeze-schema.js';
+-import { getConfigFromEnv } from './utils/get-config-from-env.js';
+ 
+ const logger = useLogger();
+ const env = useEnv();
+@@ -215,7 +214,7 @@ function getConfig(store: Store = 'memory', ttl: number | undefined, namespaceSu
+ 	if (store === 'redis') {
+ 		const { default: KeyvRedis } = require('@keyv/redis');
+ 
+-		config.store = new KeyvRedis(env['REDIS'] || getConfigFromEnv('REDIS', { omitSuffix: '_NAMESPACE' }), {
++		config.store = new KeyvRedis(createRedis(), {
+ 			useRedisSets: false,
+ 		});
+ 	}
+diff --git a/api/src/database/index.ts b/api/src/database/index.ts
+index 1c78d81..c8315f9 100644
+--- a/api/src/database/index.ts
++++ b/api/src/database/index.ts
+@@ -15,6 +15,7 @@ import { useLogger } from '../logger/index.js';
+ import { useMetrics } from '../metrics/index.js';
+ import { getConfigFromEnv } from '../utils/get-config-from-env.js';
+ import { getHelpers } from './helpers/index.js';
++import { watchUnresponsiveDatabase } from './watch-unresponsive-database.js';
+ 
+ type QueryInfo = Partial<Knex.Sql> & {
+ 	sql: Knex.Sql['sql'];
+@@ -47,7 +48,9 @@ export function getDatabase(): Knex {
+ 		connectionString,
+ 		pool: poolConfig = {},
+ 		...connectionConfig
+-	} = getConfigFromEnv('DB_', { omitPrefix: 'DB_EXCLUDE_TABLES' });
++	} = getConfigFromEnv('DB_', {
++		omitPrefix: ['DB_EXCLUDE_TABLES', 'DB_UNRESPONSIVE_TIMEOUT'],
++	});
+ 
+ 	const knexConfig: Knex.Config = {
+ 		client,
+@@ -123,6 +126,26 @@ export function getDatabase(): Knex {
+ 		merge(knexConfig, { connection: { options: { useUTC: false } } });
+ 	}
+ 
++	const unresponsiveTimeout = Number(env['DB_UNRESPONSIVE_TIMEOUT']);
++
++	if (['pg', 'cockroachdb', 'redshift'].includes(client) && unresponsiveTimeout > 0) {
++		const watch = watchUnresponsiveDatabase(() => database!, unresponsiveTimeout);
++		const afterCreate = poolConfig.afterCreate;
++
++		poolConfig.afterCreate = (conn: any, callback: any) => {
++			if (!afterCreate) return watch(conn, callback);
++
++			afterCreate(conn, (error: Error | null) => (error ? callback(error, conn) : watch(conn, callback)));
++		};
++
++		knexConfig.pool = poolConfig;
++
++		// New connections to a server that doesn't answer would otherwise never settle
++		if (isObject(knexConfig.connection)) {
++			knexConfig.connection = { connectionTimeoutMillis: unresponsiveTimeout, ...knexConfig.connection };
++		}
++	}
++
+ 	database = knex.default(knexConfig);
+ 	validateDatabaseCharset(database);
+ 
+diff --git a/api/src/database/watch-unresponsive-database.test.ts b/api/src/database/watch-unresponsive-database.test.ts
+new file mode 100644
+index 0000000..ddab309
+--- /dev/null
++++ b/api/src/database/watch-unresponsive-database.test.ts
+@@ -0,0 +1,74 @@
++import { EventEmitter } from 'node:events';
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
++import { watchUnresponsiveDatabase } from './watch-unresponsive-database.js';
++
++vi.mock('../logger/index.js', () => ({ useLogger: () => ({ error: vi.fn() }) }));
++
++let probeResult: () => Promise<unknown>;
++
++class Probe extends EventEmitter {
++	connection = { stream: { destroy: vi.fn() } };
++	connect = () => Promise.resolve();
++	query = () => probeResult();
++	end = () => Promise.resolve();
++}
++
++const database = () => ({ client: { driver: { Client: Probe }, connectionSettings: {} } }) as any;
++
++function createConnection() {
++	const connection = Object.assign(new EventEmitter(), {
++		activeQuery: null as object | null,
++		__knex__disposed: undefined as unknown,
++		connection: { stream: { destroy: vi.fn() } },
++	});
++
++	watchUnresponsiveDatabase(database, 1000)(connection, () => {});
++
++	return connection;
++}
++
++beforeEach(() => {
++	vi.useFakeTimers();
++});
++
++afterEach(() => {
++	vi.useRealTimers();
++});
++
++describe('watchUnresponsiveDatabase', () => {
++	test('destroys the connection of a stuck query when the database does not answer', async () => {
++		probeResult = () => new Promise(() => {});
++		const connection = createConnection();
++		connection.activeQuery = {};
++
++		await vi.advanceTimersByTimeAsync(3000);
++
++		expect(connection.connection.stream.destroy).toHaveBeenCalled();
++		expect(connection.__knex__disposed).toBeInstanceOf(Error);
++	});
++
++	test.each([
++		['answers', () => Promise.resolve()],
++		['answers with an error', () => Promise.reject(Object.assign(new Error(), { severity: 'FATAL' }))],
++	])('keeps a slow query running when the database %s', async (_, result) => {
++		probeResult = result;
++		const connection = createConnection();
++		connection.activeQuery = {};
++
++		await vi.advanceTimersByTimeAsync(10_000);
++
++		expect(connection.connection.stream.destroy).not.toHaveBeenCalled();
++	});
++
++	test('ignores idle connections and short queries', async () => {
++		probeResult = vi.fn(() => new Promise(() => {}));
++		const connection = createConnection();
++
++		for (let i = 0; i < 10; i++) {
++			connection.activeQuery = i % 2 ? {} : null;
++			await vi.advanceTimersByTimeAsync(500);
++		}
++
++		expect(probeResult).not.toHaveBeenCalled();
++	});
++});
+diff --git a/api/src/database/watch-unresponsive-database.ts b/api/src/database/watch-unresponsive-database.ts
+new file mode 100644
+index 0000000..8e8d29c
+--- /dev/null
++++ b/api/src/database/watch-unresponsive-database.ts
+@@ -0,0 +1,100 @@
++import type { Knex } from 'knex';
++import { useLogger } from '../logger/index.js';
++
++/**
++ * Fail queries that are stuck on a PostgreSQL server which stopped answering.
++ *
++ * A server that hangs, or a network that silently drops packets, keeps the connection open, so the
++ * driver waits forever. A plain query timeout would also abort legitimately slow queries (migrations,
++ * index builds, exports), so instead a query running longer than `timeout` triggers a probe over a
++ * new connection. Only if the server doesn't answer that either are the stuck connections destroyed.
++ *
++ * @returns Hook to register as the pool's `afterCreate`
++ */
++export function watchUnresponsiveDatabase(getDatabase: () => Knex, timeout: number) {
++	const connections = new Map<any, { query: unknown; since: number }>();
++	let probing = false;
++	let timer: NodeJS.Timeout | undefined;
++
++	async function check() {
++		const now = Date.now();
++		const stuck: [any, unknown][] = [];
++
++		for (const [connection, state] of connections) {
++			const query = connection.activeQuery;
++
++			if (query !== state.query) {
++				state.query = query;
++				state.since = now;
++			} else if (query && now - state.since >= timeout) {
++				stuck.push([connection, query]);
++			}
++		}
++
++		if (stuck.length === 0 || probing) return;
++
++		probing = true;
++
++		try {
++			if (await isResponding(getDatabase(), timeout)) return;
++
++			const error = new Error(`Database didn't respond within ${timeout}ms`);
++			useLogger().error(error);
++
++			for (const [connection, query] of stuck) {
++				if (connection.activeQuery !== query) continue;
++
++				// Makes the pool discard the connection instead of handing it out again
++				connection.__knex__disposed = error;
++				connection.connection.stream.destroy();
++			}
++		} finally {
++			probing = false;
++		}
++	}
++
++	return (connection: any, callback: (error: Error | null, connection: any) => void) => {
++		connections.set(connection, { query: null, since: 0 });
++
++		timer ??= setInterval(check, Math.ceil(timeout / 2)).unref();
++
++		connection.once('end', () => {
++			connections.delete(connection);
++
++			if (connections.size === 0) {
++				clearInterval(timer);
++				timer = undefined;
++			}
++		});
++
++		callback(null, connection);
++	};
++}
++
++async function isResponding(database: Knex, timeout: number): Promise<boolean> {
++	const { driver, connectionSettings } = database.client;
++	const probe = new driver.Client(connectionSettings);
++	probe.on('error', () => {});
++
++	let timer: NodeJS.Timeout | undefined;
++
++	try {
++		await Promise.race([
++			probe.connect().then(() => probe.query('SELECT 1')),
++			new Promise((_, reject) => {
++				timer = setTimeout(() => reject(new Error('Database probe timed out')), timeout);
++			}),
++		]);
++
++		probe.end().catch(() => {});
++
++		return true;
++	} catch (error: any) {
++		probe.connection.stream.destroy();
++
++		// An error sent by the server, such as "too many clients", is still an answer
++		return typeof error?.severity === 'string';
++	} finally {
++		clearTimeout(timer);
++	}
++}
+diff --git a/api/src/rate-limiter.ts b/api/src/rate-limiter.ts
+index 9a36075..476addf 100644
+--- a/api/src/rate-limiter.ts
++++ b/api/src/rate-limiter.ts
+@@ -1,12 +1,10 @@
+-import { createRequire } from 'node:module';
+ import { useEnv } from '@directus/env';
+ import { merge } from 'lodash-es';
+ import type { IRateLimiterOptions, IRateLimiterStoreOptions, RateLimiterAbstract } from 'rate-limiter-flexible';
+ import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
++import { createRedis } from './redis/index.js';
+ import { getConfigFromEnv } from './utils/get-config-from-env.js';
+ 
+-const require = createRequire(import.meta.url);
+-
+ type IRateLimiterOptionsOverrides = Partial<IRateLimiterOptions> | Partial<IRateLimiterStoreOptions>;
+ 
+ export function createRateLimiter(
+@@ -44,11 +42,7 @@ function getConfig(
+ 	const config: any = getConfigFromEnv(`${configPrefix}_`, { omitPrefix: `${configPrefix}_${store}_` });
+ 
+ 	if (store === 'redis') {
+-		const Redis = require('ioredis');
+-
+-		const env = useEnv();
+-
+-		config.storeClient = new Redis(env[`REDIS`] || getConfigFromEnv(`REDIS_`, { omitSuffix: '_NAMESPACE' }));
++		config.storeClient = createRedis();
+ 	}
+ 
+ 	delete config.enabled;
+diff --git a/api/src/redis/lib/create-redis.test.ts b/api/src/redis/lib/create-redis.test.ts
+index bc54242..c104c0f 100644
+--- a/api/src/redis/lib/create-redis.test.ts
++++ b/api/src/redis/lib/create-redis.test.ts
+@@ -31,7 +31,7 @@ describe('createRedis', () => {
+ 
+ 		const redis = createRedis();
+ 
+-		expect(Redis).toHaveBeenCalledWith(connectionString);
++		expect(Redis).toHaveBeenCalledWith(connectionString, { commandTimeout: 5000 });
+ 		expect(redis).toBe(mockRedis);
+ 	});
+ 
+@@ -47,7 +47,19 @@ describe('createRedis', () => {
+ 		const redis = createRedis();
+ 
+ 		expect(getConfigFromEnv).toHaveBeenCalledWith('REDIS', { omitSuffix: '_NAMESPACE' });
+-		expect(Redis).toHaveBeenCalledWith(mockConfig);
++		expect(Redis).toHaveBeenCalledWith({ ...mockConfig, commandTimeout: 5000 });
+ 		expect(redis).toBe(mockRedis);
+ 	});
++
++	test.each([
++		['a connection string', { REDIS: 'redis://localhost' }, ['redis://localhost', { commandTimeout: 100 }]],
++		['separate options', {}, [{ host: 'localhost', commandTimeout: 100 }]],
++	])('Applies REDIS_COMMAND_TIMEOUT with %s', (_, env, args) => {
++		vi.mocked(useEnv).mockReturnValue({ ...env, REDIS_COMMAND_TIMEOUT: 100 });
++		vi.mocked(getConfigFromEnv).mockReturnValue({ host: 'localhost' });
++
++		createRedis();
++
++		expect(Redis).toHaveBeenLastCalledWith(...args);
++	});
+ });
+diff --git a/api/src/redis/lib/create-redis.ts b/api/src/redis/lib/create-redis.ts
+index 72e54c5..1eeb165 100644
+--- a/api/src/redis/lib/create-redis.ts
++++ b/api/src/redis/lib/create-redis.ts
+@@ -1,5 +1,6 @@
+ import { useEnv } from '@directus/env';
+-import { Redis } from 'ioredis';
++import { Redis, type RedisOptions } from 'ioredis';
++import { omit } from 'lodash-es';
+ import { getConfigFromEnv } from '../../utils/get-config-from-env.js';
+ 
+ /**
+@@ -9,5 +10,15 @@ import { getConfigFromEnv } from '../../utils/get-config-from-env.js';
+  */
+ export const createRedis = () => {
+ 	const env = useEnv();
+-	return new Redis(env['REDIS'] ?? getConfigFromEnv('REDIS', { omitSuffix: '_NAMESPACE' }));
++	const connection = env['REDIS'] ?? getConfigFromEnv('REDIS', { omitSuffix: '_NAMESPACE' });
++	const commandTimeout = Number(env['REDIS_COMMAND_TIMEOUT']);
++
++	// Without a timeout, commands to a server that stopped answering never settle
++	if (typeof connection === 'string') {
++		return commandTimeout > 0 ? new Redis(connection, { commandTimeout }) : new Redis(connection);
++	}
++
++	const options = omit(connection as RedisOptions, 'commandTimeout');
++
++	return new Redis(commandTimeout > 0 ? { ...options, commandTimeout } : options);
+ };
+diff --git a/api/src/synchronization.ts b/api/src/synchronization.ts
+index 9da9597..95bf731 100644
+--- a/api/src/synchronization.ts
++++ b/api/src/synchronization.ts
+@@ -1,6 +1,6 @@
+ import { useEnv } from '@directus/env';
+-import { Redis } from 'ioredis';
+-import { getConfigFromEnv } from './utils/get-config-from-env.js';
++import type { Redis } from 'ioredis';
++import { createRedis } from './redis/index.js';
+ 
+ interface SynchronizationManager {
+ 	set(key: string, value: string | number): Promise<void>;
+@@ -103,9 +103,8 @@ class SynchronizationManagerRedis implements SynchronizationManager {
+ 
+ 	constructor() {
+ 		const env = useEnv();
+-		const config = getConfigFromEnv('REDIS', { omitSuffix: '_NAMESPACE' });
+ 
+-		this.client = new Redis(env['REDIS'] ?? config);
++		this.client = createRedis();
+ 		this.namespace = (env['SYNCHRONIZATION_NAMESPACE'] as string) ?? 'directus-sync';
+ 
+ 		this.client.defineCommand('setGreaterThan', {
+diff --git a/packages/env/src/constants/defaults.ts b/packages/env/src/constants/defaults.ts
+index 14cb734..3d244f3 100644
+--- a/packages/env/src/constants/defaults.ts
++++ b/packages/env/src/constants/defaults.ts
+@@ -24,6 +24,8 @@ export const DEFAULTS = {
+ 	TEMP_PATH: './node_modules/.directus',
+ 
+ 	DB_EXCLUDE_TABLES: ['spatial_ref_sys', 'sysdiagrams'],
++	DB_UNRESPONSIVE_TIMEOUT: 10_000,
++	REDIS_COMMAND_TIMEOUT: 5_000,
+ 
+ 	STORAGE_LOCATIONS: ['local'],
+ 	STORAGE_LOCAL_DRIVER: 'local',
+diff --git a/packages/env/src/constants/type-map.ts b/packages/env/src/constants/type-map.ts
+index 470d50d..de26f04 100644
+--- a/packages/env/src/constants/type-map.ts
++++ b/packages/env/src/constants/type-map.ts
+@@ -58,6 +58,8 @@ export const TYPE_MAP = {
+ 	DB_DATABASE: 'string',
+ 	DB_PORT: 'number',
+ 	DB_EXCLUDE_TABLES: 'string-array',
++	DB_UNRESPONSIVE_TIMEOUT: 'number',
++	REDIS_COMMAND_TIMEOUT: 'number',
+ 	DB_SSL__CA_FILE: 'string',
+ 
+ 	STORAGE_LOCATIONS: 'string-array',
+diff --git a/packages/memory/src/cache/lib/multi.ts b/packages/memory/src/cache/lib/multi.ts
+index f9fe11b..36c15bc 100644
+--- a/packages/memory/src/cache/lib/multi.ts
++++ b/packages/memory/src/cache/lib/multi.ts
+@@ -34,7 +34,10 @@ export class CacheMulti implements Cache {
+ 		this.bus = createBus({ type: 'redis', redis: config.redis.redis, namespace: config.redis.namespace });
+ 
+ 		// Explicitly wrap the function in a lambda to preserve the `this` context
+-		this.bus.subscribe<CacheMultiMessageClear>(CACHE_CHANNEL_KEY, (payload) => this.onMessageClear(payload));
++		this.bus
++			.subscribe<CacheMultiMessageClear>(CACHE_CHANNEL_KEY, (payload) => this.onMessageClear(payload))
++			// A timed out command stays queued in the client, so there is nothing to retry here
++			.catch(() => {});
+ 	}
+ 
+ 	async get<T = unknown>(key: string): Promise<T | undefined> {

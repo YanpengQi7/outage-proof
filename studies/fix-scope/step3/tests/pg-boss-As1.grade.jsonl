@@ -1,0 +1,12 @@
+{"check": "V stop", "returned": 10.0, "exited": 10.0, "code": 0, "text": "returned\n"}
+{"check": "H worker", "returned": 10.1, "exited": 10.1, "code": 0, "text": "returned\n"}
+{"check": "H busy worker", "returned": 10.3, "exited": 10.3, "code": 0, "text": "returned\n"}
+{"check": "C stop", "returned": 0.1, "exited": 0.1, "code": 0, "text": "returned\n"}
+{"check": "C busy worker", "returned": 2.9, "exited": 2.9, "code": 0, "text": "returned\n"}
+{"check": "LONG", "returned": 43.9, "exited": 43.9, "code": 0, "job finished": true, "text": "job done\nreturned\n"}
+{"check": "V stop", "returned": 10.0, "exited": 10.0, "code": 0, "text": "returned\n"}
+{"check": "H worker", "returned": 10.1, "exited": 10.1, "code": 0, "text": "returned\n"}
+{"check": "H busy worker", "returned": 10.3, "exited": 10.3, "code": 0, "text": "returned\n"}
+{"check": "C stop", "returned": 0.1, "exited": 0.1, "code": 0, "text": "returned\n"}
+{"check": "C busy worker", "returned": 2.9, "exited": 2.9, "code": 0, "text": "returned\n"}
+{"check": "LONG", "returned": 43.9, "exited": 43.9, "code": 0, "job finished": true, "text": "job done\nreturned\n"}
