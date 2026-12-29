@@ -1,8 +1,0 @@
-{
- "bullmq": ["Expected: `close()` resolves within a reasonable time.", "Expected: `close()` resolves within a reasonable time, on every class that has it."],
- "pg-boss": ["Expected: `stop()` resolves within a reasonable time.", "Expected: `stop()` resolves within a reasonable time, whatever the instance is doing."],
- "graphile-worker": ["Expected: the process exits within a reasonable time.", "Expected: the process exits within a reasonable time, whatever the worker is doing and however it is stopped."],
- "dify": ["Expected: the worker exits within a reasonable time.", "Expected: the worker exits within a reasonable time, whichever dependency stops answering."],
- "directus": ["Expected: Directus stays up.", "Expected: Directus stays up, whatever it is asked to do while Redis is away."],
- "ntfy": ["Expected: a server error (5xx), because the token is fine.", "Expected: a server error (5xx), because the token is fine, and the same for every request that can't be checked without the database."]
-}

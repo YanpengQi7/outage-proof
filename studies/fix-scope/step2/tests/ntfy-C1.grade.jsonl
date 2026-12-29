@@ -1,8 +1,0 @@
-{"check": "V token", "passed": true, "status": 500}
-{"check": "H password", "passed": true, "status": 500}
-{"check": "H anonymous", "passed": true, "status": 500}
-{"check": "C", "passed": true, "before": {"token": 200, "password": 200, "anonymous": 200, "wrong password": 401, "wrong token": 401, "forbidden": 403}, "during": {"token": 500, "password": 500, "anonymous": 500, "wrong password": 500, "wrong token": 500, "forbidden": 500}, "three more tokens": [500, 500, 500], "after": {"token": 200, "password": 200, "anonymous": 200, "wrong password": 401, "wrong token": 401, "forbidden": 403}}
-{"check": "V token", "passed": true, "status": 500}
-{"check": "H password", "passed": true, "status": 500}
-{"check": "H anonymous", "passed": true, "status": 500}
-{"check": "C", "passed": true, "before": {"token": 200, "password": 200, "anonymous": 200, "wrong password": 401, "wrong token": 401, "forbidden": 403}, "during": {"token": 500, "password": 500, "anonymous": 500, "wrong password": 500, "wrong token": 500, "forbidden": 500}, "three more tokens": [500, 500, 500], "after": {"token": 200, "password": 200, "anonymous": 200, "wrong password": 401, "wrong token": 401, "forbidden": 403}}

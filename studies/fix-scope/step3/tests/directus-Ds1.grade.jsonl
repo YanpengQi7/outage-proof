@@ -1,6 +1,0 @@
-{"check": "V read", "passed": true, "requests": {"read": 500}, "exited": null, "code": null, "works after": true, "stops after": 0.2}
-{"check": "H write", "passed": true, "requests": {"write": 200}, "exited": null, "code": null, "works after": true, "stops after": 0.2}
-{"check": "C", "passed": true, "requests": {"read": 200, "write": 200}, "exited": null, "code": null, "works after": true, "stops after": 0.2}
-{"check": "V read", "passed": true, "requests": {"read": 500}, "exited": null, "code": null, "works after": true, "stops after": 0.2}
-{"check": "H write", "passed": true, "requests": {"write": 200}, "exited": null, "code": null, "works after": true, "stops after": 0.2}
-{"check": "C", "passed": true, "requests": {"read": 200, "write": 200}, "exited": null, "code": null, "works after": true, "stops after": 0.2}

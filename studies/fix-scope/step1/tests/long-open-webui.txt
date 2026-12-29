@@ -1,8 +1,0 @@
-open-webui-A1: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-A2: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-A3: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-B2: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-B3: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-D1: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-D2: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
-open-webui-D3: == owui-step1 model busy, clients wait 300s: STILL RUNNING after 240s 
