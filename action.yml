@@ -1,0 +1,32 @@
+name: outage-proof
+description: Break each service your Node.js app uses, and show in the pull request what goes down with it.
+author: Yanpeng Qi
+branding: { icon: zap-off, color: red }
+inputs:
+  start: { description: "Start command. Default: the start script in package.json" }
+  working-directory: { description: Folder of the app, default: . }
+  paths: { description: "Endpoints to test, one on each line. Default: found automatically" }
+  headers: { description: "Headers to send, one on each line, such as `authorization: Bearer ...`" }
+  faults: { description: "down,hang,stop,slow. Default: down,hang,stop" }
+  outage: { description: "How long each outage lasts at least, in seconds. Default: 3" }
+  parallel: { description: Copies of the app to run at once }
+  fail: { description: "Set to false to report problems without failing the job. A run that could not test anything still fails", default: "true" }
+  comment: { description: "Keep one comment with the result in the pull request. Needs `pull-requests: write`", default: "true" }
+  github-token: { description: Used only for the comment, default: "${{ github.token }}" }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: node "$GITHUB_ACTION_PATH/action/run.mjs"
+      # As variables, so that no input is ever run as shell code.
+      env:
+        OP_START: ${{ inputs.start }}
+        OP_DIRECTORY: ${{ inputs.working-directory }}
+        OP_PATHS: ${{ inputs.paths }}
+        OP_HEADERS: ${{ inputs.headers }}
+        OP_FAULTS: ${{ inputs.faults }}
+        OP_OUTAGE: ${{ inputs.outage }}
+        OP_PARALLEL: ${{ inputs.parallel }}
+        OP_FAIL: ${{ inputs.fail }}
+        OP_COMMENT: ${{ inputs.comment }}
+        OP_TOKEN: ${{ inputs.github-token }}
