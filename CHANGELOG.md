@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Work with Next.js apps that keep their home page in `app/page`. 0.2.2 stopped with `Cannot read properties of undefined (reading 'replace')`.
+
 ## 0.2.2 (2026-12-24)
 
 0.2.1 missed the problems below. If it found none in your app, run it again.
