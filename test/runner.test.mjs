@@ -102,7 +102,7 @@ test("tells a crash while the service is silent from one after its connections a
   assert.deepEqual([kinds(dropped.report, "hang"), dropped.report.findings.find(f => f.kind === "crash").dropped], [["crash"], true]);
 });
 test("catches crashed workers of a cluster that replaces them", async () => {
-  const start = "exec node cluster.mjs", options = { faults: ["down"], start };
+  const start = "exec node cluster.mjs", options = { faults: ["down"], start, recoverMs: 5000 };
   const [broken, fixed] = await Promise.all([check(26280, false, ["/pooled", "/static"], options), check(26290, true, ["/pooled", "/static"], options)]);
   assert.deepEqual(kinds(broken.report, "down"), ["crash"]);
   const [finding] = broken.report.findings;
