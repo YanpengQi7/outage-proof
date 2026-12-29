@@ -8,6 +8,7 @@
 - Report requests that still wait after 15 seconds when a service refuses connections, not only when it is silent.
 - Report an endpoint that turns into an error or a redirect, such as a page that asks for a login, and stays that way after the service is back. Until now any answer below 500 counted as working.
 - When the app calls `process.exit` itself, name the line in `fix.md`.
+- Add a GitHub Action that shows the result in the pull request.
 - Add `--outage <seconds>`. Some clients give up after a while and never connect again, which an outage of three seconds does not show.
 - Run more copies at once, so a run takes less time, and add `--parallel <n>` to change it. A computer with four cores now runs three instead of one.
 - Stop the copies of the app on Ctrl+C. They used to keep running.

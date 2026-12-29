@@ -29,3 +29,33 @@ jobs:
         with:
           node-version: 22
       - run: npm run demo
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Start the service that the demo shop uses
+        run: |
+          node -e 'require("node:http").createServer((_, res) => res.end("42")).listen(4242, "127.0.0.1")' &
+          echo "WAREHOUSE=http://127.0.0.1:4242" >> "$GITHUB_ENV"
+      - name: The broken shop
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: examples/demo
+          start: node server.mjs
+          faults: down
+          comment: false
+      - name: The repaired shop
+        uses: ./
+        with:
+          working-directory: examples/demo
+          start: node fixed.mjs
+          faults: down
+          comment: false
+      - name: The broken shop must have failed
+        run: test "${{ steps.broken.outcome }}" = failure

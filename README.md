@@ -61,6 +61,39 @@ That object was created here (innermost call first):
 
 Tell your agent to fix the problems in that file, then run `outage-proof` again. It tests the same endpoints, looks for new ones (since 0.3.0), and marks each problem as fixed, still broken or not tested. An endpoint that stopped working is reported too, so breaking it does not count as a fix.
 
+## In GitHub Actions
+
+The action in this repository runs `outage-proof` on every pull request. It shows each problem next to the code, puts `fix.md` in the job summary, and keeps one comment with the result:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write # for the comment
+jobs:
+  outage-proof:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci
+      # Also create your tables here.
+      - uses: YanpengQi7/outage-proof@main
+        with:
+          start: node server.js
+        env:
+          DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+```
+
+`@main` can change at any time. For a fixed version, put a full commit hash in its place. Use only test services and test passwords here, since the app runs the code of the pull request. All inputs are in [action.yml](action.yml). With `fail: false`, problems are shown but do not fail the job. Pull requests from forks get no comment, because GitHub gives them no permission to write.
+
 ## What it checks
 
 It breaks one service at a time, in three ways:
