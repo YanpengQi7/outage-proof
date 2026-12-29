@@ -30,9 +30,9 @@ export function scanSource(cwd) {
       const source = readFileSync(full, "utf8");
       for (const m of source.matchAll(/\.(?:get|all|route)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) paths.add(m[1]);
       for (const m of source.matchAll(/\burl:\s*["'`](\/[^"'`\s$]*)["'`]/g)) paths.add(m[1]);
-      // Next.js file routes
+      // Next.js file routes. Both groups are empty for the home page, app/page.
       const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(`${route}/${name}`);
-      if (next) paths.add((next[1] ?? next[2]).replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
+      if (next) paths.add((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
     }
   };
   visit(cwd, "");
