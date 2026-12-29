@@ -15,9 +15,12 @@ export function startCommand(cwd) {
   throw new Error("No start script found. Pass the start command: outage-proof -- node server.js");
 }
 
-/** Paths that look like GET routes in the source. Wrong guesses are dropped once requested. */
+/**
+ * Paths that look like GET routes in the source, then the same paths behind every prefix
+ * that a router is given: first those from the same file. Wrong guesses are dropped once requested.
+ */
 export function scanSource(cwd) {
-  const paths = new Set();
+  const paths = new Set(), perFile = [];
   let files = 0;
   const visit = (dir, route) => {
     for (const name of readdirSync(dir).sort()) {
@@ -28,25 +31,34 @@ export function scanSource(cwd) {
       if (!/\.[cm]?[jt]sx?$/.test(name) || /\.(test|spec|d)\./.test(name) || info.size > 300_000) continue;
       files++;
       const source = readFileSync(full, "utf8");
-      for (const m of source.matchAll(/\.(?:get|all|route)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) paths.add(m[1]);
-      for (const m of source.matchAll(/\burl:\s*["'`](\/[^"'`\s$]*)["'`]/g)) paths.add(m[1]);
+      const all = pattern => [...source.matchAll(pattern)].map(m => m[1]);
+      const own = [...all(/\.(?:get|all|route)\(\s*["'`](\/[^"'`\s$]*)["'`]/g), ...all(/\burl:\s*["'`](\/[^"'`\s$]*)["'`]/g)];
+      const prefixes = [...all(/\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g), ...all(/\.(?:use|route|mount|group|prefix|basePath)\(\s*["'`](\/[^"'`\s$]+)["'`]/g)];
+      for (const path of own) paths.add(path);
+      if (own.length || prefixes.length) perFile.push({ own, prefixes });
       // Next.js file routes. Both groups are empty for the home page, app/page.
       const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(`${route}/${name}`);
       if (next) paths.add((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
     }
   };
   visit(cwd, "");
+  const prefixes = [...new Set(perFile.flatMap(f => f.prefixes))], own = [...new Set(perFile.flatMap(f => f.own))];
+  const behind = (before, after) => { for (const a of before) for (const b of after) if (a !== b) paths.add(`${a}/${b}`.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1")); };
+  for (const f of perFile) behind(f.prefixes, f.own);
+  behind(prefixes, own);
+  // One router inside another, e.g. /api and /v1. Large apps would give too many of these.
+  if (prefixes.length ** 2 * own.length <= 400) for (const a of prefixes) behind(prefixes.filter(b => b !== a).map(b => a + b), own);
   return [...paths];
 }
 
 /** Turn route patterns into safe, requestable paths. */
 export function candidates(...sources) {
-  const seen = new Set(["/"]);
+  const seen = new Set();
   for (const path of sources.flat()) {
-    const url = path.replace(/:\w+(\([^)]*\))?\??|\[+(\.\.\.)?\w+\]+|\{\w+\}/g, "1");
+    const url = path.replace(/:\w+(\([^)]*\)|\{[^}]*\})?\??|\[+(\.\.\.)?\w+\]+|\{\w+\}/g, "1");
     if (/^\/[\w\-./~%@]*$/.test(url) && !UNSAFE.test(url) && !/\/_/.test(url)) seen.add(url);
   }
-  return [...seen].slice(0, 40);
+  return [...seen];
 }
 export const links = html => [...html.matchAll(/(?:href|src)=["'](\/(?!\/)[^"'#?]*)/g)].map(m => m[1]);
 

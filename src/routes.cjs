@@ -1,16 +1,24 @@
 "use strict";
-// Records Express routes as the app registers them, including nested routers.
+// Records Express and Fastify routes as the app registers them, including nested routers and prefixes.
 const Module = require("node:module");
 
 module.exports = function watchRoutes() {
-  const tree = new WeakMap(), roots = new Set(), patched = new WeakSet();
+  const tree = new WeakMap(), roots = new Set(), patched = new WeakSet(), full = new Set();
   const node = router => tree.get(router) ?? (tree.set(router, { routes: [], mounts: [] }), roots.add(router), tree.get(router));
   const load = Module._load;
   Module._load = function (request, ...rest) {
     const exported = load.call(this, request, ...rest);
     if (request === "express" || /[\\/]express[\\/](index\.js)?$/.test(request)) patch(exported?.Router);
+    // The router inside Fastify gets each path with its prefix.
+    if (request === "find-my-way" || /[\\/]find-my-way[\\/](index\.js)?$/.test(request)) patchFastify(exported?.prototype);
     return exported;
   };
+  function patchFastify(proto) {
+    if (typeof proto?.on !== "function" || patched.has(proto)) return;
+    patched.add(proto);
+    const { on } = proto;
+    proto.on = function (method, path) { if (typeof path === "string" && [method].flat().includes("GET")) full.add(path); return on.apply(this, arguments); };
+  }
   function patch(Router) {
     const proto = typeof Router?.use === "function" ? Router : Router?.prototype;
     if (!proto?.route || patched.has(proto)) return;
@@ -24,7 +32,7 @@ module.exports = function watchRoutes() {
     };
   }
   return () => {
-    const found = new Set(), children = new Set();
+    const found = new Set(full), children = new Set();
     const inner = handler => tree.has(handler) ? handler : [handler._router, Object.getOwnPropertyDescriptor(handler, "router")?.value].find(r => r && tree.has(r));
     for (const root of roots) for (const [, h] of tree.get(root).mounts) { const r = inner(h); if (r) children.add(r); }
     const walk = (router, prefix, depth) => {

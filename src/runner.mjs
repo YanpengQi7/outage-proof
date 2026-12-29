@@ -122,6 +122,7 @@ async function improved(config, app, failing, limitMs) {
 
 /** Learn which dependencies each probe uses, one request at a time. */
 export async function discover(config, delayMs = 0) {
+  const MOST = 40, also = config.also ?? [];
   const app = await startApp({ ...config, routes: !config.probes }), started = Date.now();
   const connections = () => app.events().filter(e => e.key), keys = events => [...new Set(events.map(e => e.key))];
   let readyAfter, background, startup;
@@ -132,23 +133,37 @@ export async function discover(config, delayMs = 0) {
     await sleep(1000);
     background = new Set(keys(connections().filter(e => e.t >= idleFrom)));
     startup = connections();
-    for (const e of startup) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
-    let probes = [];
-    const home = config.probes ? undefined : await request(config, "/", 5000, true);
-    const paths = config.probes ?? candidates(app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []), links(home.text ?? ""), scanSource(config.cwd));
-    for (const path of paths) {
-      const from = Date.now();
-      const first = await request(config, path, config.probes ? config.budgetMs : 5000);
-      await sleep(config.probes ? 200 : 100);
-      const used = connections().filter(e => e.t >= from && !background.has(e.key));
-      for (const e of used) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
-      probes.push({ ...first, healthy: healthy(first), dependencies: [...new Set(used.map(e => e.key))] });
+    const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
+    const same = (r, path) => `${r.status} ${r.text?.replaceAll(path, "")}`;
+    let tried = [], paths = config.probes, guesses = new Set(), unknown;
+    if (!paths) {
+      const home = await request(config, "/", 5000, true);
+      paths = [...new Set([...also, "/", ...candidates(app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []), links(home.text ?? "")).slice(0, MOST)])];
+      guesses = new Set(candidates(scanSource(config.cwd)).filter(p => !paths.includes(p)).slice(0, 300));
+      // Some apps answer every unknown path with the same page.
+      const path = "/outage-proof/no-such-page", from = Date.now(), answer = await request(config, path, 5000, true);
+      await sleep(100);
+      unknown = { answer: same(answer, path), dependencies: usedSince(from) };
     }
-    const tried = probes;
-    if (!config.probes) probes = choose(probes);
+    for (const path of [...paths, ...guesses]) {
+      if (guesses.has(path) && tried.filter(p => !p.missing).length >= MOST) break;
+      const from = Date.now();
+      const { text, ...first } = await request(config, path, config.probes ? config.budgetMs : 5000, !config.probes);
+      const missing = used => guesses.has(path) && healthy(first) && (same({ ...first, text }, path) === unknown.answer ? used.every(d => unknown.dependencies.includes(d)) : [404, 405].includes(first.status) && !used.length);
+      // There can be hundreds of wrong guesses, so do not wait after each.
+      if (!missing(usedSince(from))) await sleep(config.probes ? 200 : 100);
+      const dependencies = usedSince(from);
+      tried.push({ ...first, healthy: healthy(first), dependencies, ...(missing(dependencies) && { missing: true }) });
+    }
+    let probes = tried;
+    if (!config.probes) {
+      // Keep what the last run tested, and add what is new since then.
+      const old = p => also.includes(p.path), added = tried.filter(p => !old(p) && !p.missing && !config.seen?.includes(p.path));
+      probes = [...tried.filter(old), ...choose(added)];
+    }
     // The app may have needed more time. Some guessed paths never work, so wait less when others do.
-    const failing = probes.length ? tried.filter(p => !healthy(p)) : tried;
-    const last = !delayMs && await improved(config, app, failing, config.probes || !probes.length ? config.readyMs : 5000);
+    const failing = (probes.length ? tried.filter(p => !healthy(p)) : tried).slice(0, MOST);
+    const last = !delayMs && await improved(config, app, failing, config.probes || !probes.length || failing.some(p => also.includes(p.path)) ? config.readyMs : 5000);
     // Early requests leave open connections behind, so such an app is mapped again in a fresh copy.
     if (last) readyAfter = last - started;
     else return await finish(probes, tried);
@@ -156,6 +171,7 @@ export async function discover(config, delayMs = 0) {
   return discover(config, readyAfter);
 
   async function finish(probes, tried) {
+    for (const e of connections()) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
     // The app also uses these on its own, so traffic cannot be tied to a request.
     // Instead, hang each one in a fresh copy and see which probes stop working.
     const pairs = [...background].flatMap(key => probes.filter(p => p.healthy).map(probe => ({ key, probe })));
@@ -175,7 +191,7 @@ export async function discover(config, delayMs = 0) {
     for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 
