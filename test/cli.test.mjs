@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -63,6 +63,25 @@ http.createServer(async (req, res) => { try { res.end(await (r.routes[req.url] ?
   // Paths given by hand stay the only ones.
   await run(["--fresh", "--faults", "down", "--path", "/api/about"]);
   assert.match((await run(["--faults", "down"])).text, /found {2}1 endpoints to test\n/);
+}));
+test("refuses an unknown fault or number", () => withApp(async run => {
+  for (const [args, text] of [[["--faults", "dwon"], /Unknown fault: dwon/], [["--outage", "long"], /--outage needs a number/], [["--parallel", "0"], /--parallel needs a number/]]) {
+    const { code, text: output } = await run(args);
+    assert.equal(code, 2, output);
+    assert.match(output, text);
+  }
+}));
+test("stops the copies of the app when it is interrupted", () => withApp(async (_, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), 'import http from "node:http"; import { writeFileSync } from "node:fs"; writeFileSync("pid", String(process.pid)); http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);');
+  const tool = spawn(process.execPath, [here("../src/cli.mjs")], { cwd, stdio: "ignore" }), ended = new Promise(r => tool.once("exit", r));
+  while (!existsSync(join(cwd, "pid"))) await new Promise(r => setTimeout(r, 50));
+  await new Promise(r => setTimeout(r, 300));
+  tool.kill("SIGINT");
+  assert.equal(await ended, 130);
+  const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  // Give the system a moment to clean up the process.
+  for (let i = 0; i < 40; i++) { try { process.kill(pid, 0); } catch { return; } await new Promise(r => setTimeout(r, 50)); }
+  assert.fail("The copy of the app is still running.");
 }));
 test("says that the app crashed only after the hung connections were dropped", () => withApp(async (run, cwd) => {
   writeFileSync(join(cwd, "options.json"), JSON.stringify({ budgetMs: 2000 }));

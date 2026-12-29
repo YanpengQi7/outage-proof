@@ -75,6 +75,8 @@ A service that no endpoint uses, such as a queue the app listens to, is tested t
 
 Add `--faults down,hang,stop,slow` to also test slow answers.
 
+Add `--outage 30` for outages of 30 seconds (since 0.3.0). Some clients stop trying to connect after a while, and then the app stays broken. An outage of three seconds does not show that.
+
 | Finding | Meaning |
 | --- | --- |
 | Crash | A server process exits, even if something starts a new one (since 0.3.0) |
@@ -115,7 +117,7 @@ Things marked "since 0.3.0" are on `main` first. See the [npm page](https://www.
 - Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps, and at most eight endpoints are chosen, so check the list it prints. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
 - Services reached through a Unix socket are not seen.
-- An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught.
+- An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught without `--outage`.
 - `down` drops connections that are idle. Connections in the middle of a query are dropped at the end of `hang`.
 - An answer that says "all fine" with wrong or missing data is not noticed: only the status code is compared.
 - It breaks connections, not data: wrong answers and error responses from a service are not simulated.

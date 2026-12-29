@@ -3,7 +3,7 @@ import http from "node:http";
 import { describe, it as test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { freePorts } from "../src/detect.mjs";
-import { inspect } from "../src/runner.mjs";
+import { copies, inspect } from "../src/runner.mjs";
 
 const cwd = fileURLToPath(new URL("./fixtures", import.meta.url));
 async function check(port, fixed, probes, { env, ...options } = {}) {
@@ -132,6 +132,14 @@ test("does not blame a service for answers that change by themselves or for a ra
   const { report } = await check(26340, true, ["/once-only", "/limited"], { faults: ["down"] });
   assert.deepEqual(report.findings, []);
 });
+test("catches a client that gives up only in a longer outage", async () => {
+  const run = (port, fixed, outageMs) => check(port, fixed, ["/reconnect"], { faults: ["down"], outageMs });
+  const [short, long, repaired] = await Promise.all([run(26350, false, 3000), run(26360, false, 10_000), run(26370, true, 10_000)]);
+  assert.deepEqual(kinds(short.report, "down"), []);
+  assert.deepEqual(kinds(long.report, "down"), ["no_recovery"]);
+  assert.deepEqual(kinds(repaired.report, "down"), []);
+});
+test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });
   assert.ok(report.map.probes.every(p => p.healthy));

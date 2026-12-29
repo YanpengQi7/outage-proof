@@ -9,8 +9,15 @@ import { candidates, choose, freePorts, links, scanSource } from "./detect.mjs";
 
 const HOOK = fileURLToPath(new URL("./hook.cjs", import.meta.url));
 export const FAULTS = ["down", "hang", "stop"];
-const running = new Set();
-process.on("exit", () => { for (const pid of running) try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } });
+/** The app mostly waits, so copies can share cores. One core stays free, because a busy machine makes answers slow. */
+export const copies = cores => Math.max(1, Math.min(4, cores - 1));
+const running = new Map();
+process.on("exit", () => {
+  for (const [pid, dir] of running) {
+    try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* left to the system */ }
+  }
+});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** One request on its own connection. A probe is "/path" or "POST /path {json}". Never throws. */
@@ -49,7 +56,7 @@ async function startApp(config) {
       NODE_OPTIONS: `${config.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(HOOK)}`.trim() },
   });
   closeSync(log);
-  running.add(child.pid);
+  running.set(child.pid, dir);
   const app = { exited: null, control, events: () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
   /** Processes that serve requests. There are several in a cluster, and new ones replace those that end. */
   app.servers = () => [...new Set(app.events().filter(e => e.type === "serve").map(e => e.pid))];
