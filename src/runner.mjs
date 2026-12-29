@@ -51,10 +51,10 @@ async function startApp(config) {
   closeSync(log);
   running.add(child.pid);
   const app = { exited: null, control, events: () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
-  /** Processes that serve requests. There are several in a cluster. */
-  app.servers = () => [...new Set(app.events().filter(e => e.type === "listen").map(e => e.pid))].filter(alive);
-  /** Those that ended with an error, while the start command may go on. */
-  app.lost = servers => servers.filter(pid => !alive(pid)).map(pid => app.events().findLast(e => e.type === "exit" && e.pid === pid) ?? { pid, t: Date.now(), code: null }).filter(e => e.code !== 0);
+  /** Processes that serve requests. There are several in a cluster, and new ones replace those that end. */
+  app.servers = () => [...new Set(app.events().filter(e => e.type === "serve").map(e => e.pid))];
+  /** Those that ended with an error since then, while the start command may go on. A signal leaves no exit event. */
+  app.lost = (since, before) => app.servers().filter(pid => !alive(pid)).map(pid => app.events().findLast(e => e.type === "exit" && e.pid === pid) ?? { t: before.includes(pid) ? Date.now() : 0, code: null }).filter(e => e.code !== 0 && e.t >= since);
   child.on("exit", (code, signal) => { app.exited = { code, signal }; });
   const signal = s => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
   /** Ask the app to stop. Returns how long that took, or undefined if it is still running after limitMs. */
@@ -212,7 +212,7 @@ export async function runScenario(config, map, dependency, fault, first = false)
       await sleep(map.readyMs);
       await mustBeReady(config, app, independent.map(p => p.path), dependency);
     } else if (!await warmUp(config, app, usable.map(p => p.path), dependency)) return { dependency, fault, findings: [], untested: true };
-    const servers = app.servers();
+    const servers = app.servers().filter(alive), brokenAt = Date.now();
     app.control({ [dependency]: fault });
     const until = Date.now() + config.outageMs;
     await sleep(150);
@@ -253,11 +253,11 @@ export async function runScenario(config, map, dependency, fault, first = false)
       add("crash", "critical", dependent.map(p => p.path), `The process exited (code ${crashed.code}, signal ${crashed.signal})${during ? "" : dropped ? ". It kept running while the dependency was silent and exited after its connections were dropped" : " after the dependency was back"}.`);
       Object.assign(findings[0], { dropped, crash: explain(app.events()) });
     } else {
-      const lost = app.lost(servers), died = lost[0];
+      const lost = app.lost(brokenAt, servers), died = lost[0];
       if (died) {
         // Requests that were open on it fail as well, so other endpoints are not looked at.
         const dropped = fault === "hang" && died.t >= restoredAt;
-        add("crash", "critical", dependent.map(p => p.path), `${lost.length} of ${servers.length} server processes exited (${died.code === null ? "killed by a signal" : `code ${died.code}`})${dropped ? " after the silent connections were dropped" : ""}. The start command kept running.`);
+        add("crash", "critical", dependent.map(p => p.path), `${lost.length} server process${lost.length === 1 ? "" : "es"} exited (${died.code === null ? "killed by a signal" : `code ${died.code}`})${dropped ? " after the silent connections were dropped" : ""}. The start command kept running.`);
         Object.assign(findings[0], { worker: true, dropped, crash: explain(app.events()) });
       }
       const collateral = independent.filter(p => samples.filter(s => s.path === p.path && (!asBefore(p, s) || s.ms > Math.max(1000, p.ms * 10))).length >= 2);
