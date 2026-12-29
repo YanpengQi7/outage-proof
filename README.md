@@ -22,7 +22,7 @@ Both crashes were reproduced without this tool before being reported. They came 
 ## Try it
 
 > [!WARNING]
-> **Never run this against production.** The copies use the real services in your app's settings. They run your normal startup code and receive up to 30 requests at once per endpoint. Use a test database.
+> **Never run this against production.** The copies use the real services in your app's settings. They run your normal startup code and receive up to 30 requests at once per endpoint. Up to four copies run at the same time. Use a test database.
 
 Run it in your app's folder:
 
