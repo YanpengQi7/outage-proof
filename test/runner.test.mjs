@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it as test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { freePorts } from "../src/detect.mjs";
 import { copies, inspect } from "../src/runner.mjs";
 
 const cwd = fileURLToPath(new URL("./fixtures", import.meta.url));
-async function check(port, fixed, probes, { env, ...options } = {}) {
-  const upstream = http.createServer((_, res) => res.end("42")).listen(0, "127.0.0.1");
+async function check(port, fixed, probes, { env, tls, ...options } = {}) {
+  const answer = (_, res) => res.end("42"), upstream = (tls ? https.createServer(tls, answer) : http.createServer(answer)).listen(0, "127.0.0.1");
   await new Promise(r => upstream.once("listening", r));
   try {
-    const url = `http://127.0.0.1:${upstream.address().port}/`;
+    const url = `${tls ? "https" : "http"}://127.0.0.1:${upstream.address().port}/`;
     return { key: `127.0.0.1:${upstream.address().port}`, report: await inspect({ cwd, port, probes, start: "exec node app.mjs", env: { UPSTREAM: url, FIXED: fixed ? "1" : "0", ...env }, stopMs: 3000, budgetMs: 7000, recoverMs: 1000, slowMs: 1500, load: 20, parallel: 3, ...options }) };
   } finally { upstream.closeAllConnections(); upstream.close(); }
 }
@@ -138,6 +143,30 @@ test("catches a client that gives up only in a longer outage", async () => {
   assert.deepEqual(kinds(short.report, "down"), []);
   assert.deepEqual(kinds(long.report, "down"), ["no_recovery"]);
   assert.deepEqual(kinds(repaired.report, "down"), []);
+});
+test("slow answers arrive late, and are not a problem by themselves", async () => {
+  const { report } = await check(26380, false, ["/price", "/static"], { faults: ["slow"] });
+  const [{ dependent }] = report.scenarios;
+  assert.deepEqual(dependent.map(p => [p.path, p.outcomes]), [["/price", { 200: 5 }]]);
+  assert.ok(dependent[0].slowest_ms >= 1500, `${dependent[0].slowest_ms} ms`);
+  assert.deepEqual(report.findings, []);
+});
+test("catches a crash when a service answers later than the app waits", async () => {
+  const { report } = await check(26390, false, ["/impatient", "/static"], { faults: ["slow"] });
+  assert.deepEqual(kinds(report, "slow"), ["crash"]);
+});
+test("works with a service that uses TLS, and leaves the certificate check on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "outage-proof-tls-")), key = join(dir, "key.pem"), cert = join(dir, "cert.pem");
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "pipe" });
+    const tls = { key: readFileSync(key), cert: readFileSync(cert) }, probes = ["/price", "/static"];
+    const [trusted, unknown] = await Promise.all([
+      check(26400, false, probes, { tls, env: { NODE_EXTRA_CA_CERTS: cert }, faults: ["hang"], confirm: false }),
+      check(26410, false, probes, { tls, faults: ["hang"], readyMs: 2000 })]);
+    assert.deepEqual(trusted.report.map.probes.map(p => [p.status, p.dependencies]), [[200, [trusted.key]], [200, []]]);
+    assert.deepEqual(kinds(trusted.report, "hang"), ["collateral", "long_wait"]);
+    assert.deepEqual(unknown.report.map.probes.map(p => p.status), [503, 200]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
