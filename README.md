@@ -59,7 +59,7 @@ That object was created here (innermost call first):
 - `postgresModule.init (src/database/postgres.js:52:15)`
 ```
 
-Tell your agent to fix the problems in that file, then run `outage-proof` again. It tests the same endpoints, looks for new ones (since 0.3.0), and marks each problem as fixed, still broken or not tested. An endpoint that stopped working is reported too, so breaking it does not count as a fix.
+Tell your agent to fix the problems in that file, then run `outage-proof` again. It tests the same endpoints, looks for new ones, and marks each problem as fixed, still broken or not tested. An endpoint that stopped working is reported too, so breaking it does not count as a fix.
 
 ## In GitHub Actions
 
@@ -85,14 +85,14 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci
       # Also create your tables here.
-      - uses: YanpengQi7/outage-proof@main
+      - uses: YanpengQi7/outage-proof@v0.3.0
         with:
           start: node server.js
         env:
           DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
 ```
 
-`@main` can change at any time. For a fixed version, put a full commit hash in its place. Use only test services and test passwords here, since the app runs the code of the pull request. All inputs are in [action.yml](action.yml). With `fail: false`, problems are shown but do not fail the job. Pull requests from forks get no comment, because GitHub gives them no permission to write.
+Use only test services and test passwords here, since the app runs the code of the pull request. All inputs are in [action.yml](action.yml). With `fail: false`, problems are shown but do not fail the job. Pull requests from forks get no comment, because GitHub gives them no permission to write.
 
 ## What it checks
 
@@ -108,14 +108,14 @@ A service that no endpoint uses, such as a queue the app listens to, is tested t
 
 Add `--faults down,hang,stop,slow` to also test slow answers.
 
-Add `--outage 30` for outages of 30 seconds (since 0.3.0). Some clients stop trying to connect after a while, and then the app stays broken. An outage of three seconds does not show that.
+Add `--outage 30` for outages of 30 seconds. Some clients stop trying to connect after a while, and then the app stays broken. An outage of three seconds does not show that.
 
 | Finding | Meaning |
 | --- | --- |
-| Crash | A server process exits, even if something starts a new one (since 0.3.0) |
+| Crash | A server process exits, even if something starts a new one |
 | Collateral damage | Endpoints that don't use the service fail or slow down too |
-| No recovery | 30 seconds after the service is back, an endpoint still fails, or (since 0.3.0) answers with an error or a redirect it did not give before |
-| Long wait | Requests are still waiting after 15 seconds. Before 0.3.0, not checked for `down` |
+| No recovery | 30 seconds after the service is back, an endpoint still fails, or answers with an error or a redirect it did not give before |
+| Long wait | Requests are still waiting after 15 seconds |
 | Stuck shutdown | The app is still running 30 seconds after `SIGTERM`. Kubernetes kills it at that point by default |
 
 Everything except a long wait must happen again in a second fresh copy before it is reported.
@@ -144,8 +144,6 @@ Toxiproxy is the better choice when:
 
 ## Limits
 
-Things marked "since 0.3.0" are on `main` first. See the [npm page](https://www.npmjs.com/package/outage-proof) for the newest published version.
-
 - Node.js apps that serve HTTP only.
 - Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps, and at most eight endpoints are chosen, so check the list it prints. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
@@ -154,6 +152,14 @@ Things marked "since 0.3.0" are on `main` first. See the [npm page](https://www.
 - `down` drops connections that are idle. Connections in the middle of a query are dropped at the end of `hang`.
 - An answer that says "all fine" with wrong or missing data is not noticed: only the status code is compared.
 - It breaks connections, not data: wrong answers and error responses from a service are not simulated.
+
+## Related
+
+All of these are about one problem: a dependency that hangs without disconnecting.
+
+- [inference-outage-lab](https://github.com/YanpengQi7/inference-outage-lab) measures what users see when an LLM server hangs.
+- [bowout](https://github.com/YanpengQi7/bowout) lets a Node.js service shut down on time when a dependency is stuck.
+- [flake8-tmo](https://github.com/YanpengQi7/flake8-tmo) finds Python clients that would wait forever.
 
 ## Development
 

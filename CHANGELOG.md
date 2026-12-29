@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0 (2026-12-29)
 
 - Work with Next.js apps that keep their home page in `app/page`. 0.2.2 stopped with `Cannot read properties of undefined (reading 'replace')`.
 - Report a server process that crashes while the start command goes on, such as a worker that `cluster` replaces.
