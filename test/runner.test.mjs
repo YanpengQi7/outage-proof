@@ -101,8 +101,39 @@ test("tells a crash while the service is silent from one after its connections a
   assert.deepEqual([kinds(silent.report, "hang"), silent.report.findings[0].dropped], [["crash"], false]);
   assert.deepEqual([kinds(dropped.report, "hang"), dropped.report.findings.find(f => f.kind === "crash").dropped], [["crash"], true]);
 });
+test("catches crashed workers of a cluster that replaces them", async () => {
+  const start = "exec node cluster.mjs", options = { faults: ["down"], start };
+  const [broken, fixed] = await Promise.all([check(26280, false, ["/pooled", "/static"], options), check(26290, true, ["/pooled", "/static"], options)]);
+  assert.deepEqual(kinds(broken.report, "down"), ["crash"]);
+  const [finding] = broken.report.findings;
+  assert.equal(finding.worker, true);
+  assert.match(finding.crash.origin[0], /app\.mjs/);
+  assert.deepEqual(fixed.report.findings, []);
+});
+test("names the code that ended the process on purpose", async () => {
+  const { report } = await check(26300, false, ["/giveup"], { faults: ["down"] });
+  const { crash } = report.findings.find(f => f.kind === "crash");
+  assert.equal(crash.kind, "process_exit");
+  assert.equal(crash.message, "process.exit(3)");
+  assert.match(crash.origin[0], /^giveUp .*app\.mjs/);
+});
+test("catches requests that wait while a service refuses connections", async () => {
+  const { report } = await check(26310, false, ["/retry"], { faults: ["down"] });
+  assert.deepEqual(kinds(report, "down"), ["long_wait"]);
+});
+test("catches a page that asks for a login after the service is back", async () => {
+  const reports = await Promise.all([[26320, "status"], [26330, "redirect"]].map(([port, LOGIN]) => check(port, false, ["/session", "/static"], { env: { LOGIN }, faults: ["down"] })));
+  for (const { report } of reports) {
+    assert.deepEqual(kinds(report, "down"), ["no_recovery"]);
+    assert.deepEqual(report.findings[0].paths, ["/session"]);
+  }
+});
+test("does not blame a service for answers that change by themselves or for a rate limit", async () => {
+  const { report } = await check(26340, true, ["/once-only", "/limited"], { faults: ["down"] });
+  assert.deepEqual(report.findings, []);
+});
 test("reports nothing for the repaired app", async () => {
-  const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/static"], { env: { SUBSCRIBE: "1" } });
+  const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });
   assert.ok(report.map.probes.every(p => p.healthy));
   assert.deepEqual(report.findings, []);
 });

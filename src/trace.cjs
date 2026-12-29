@@ -25,5 +25,7 @@ module.exports = function trace(record) {
     report("unhandled_rejection", error, promises.get(promise));
     if (process.listenerCount("unhandledRejection") === 1) throw error; // same outcome as without this listener
   });
+  const exit = process.exit;
+  process.exit = function ended(code) { report("process_exit", `process.exit(${code ?? process.exitCode ?? 0})`, capture(ended)); return exit.apply(this, arguments); };
   process.on("uncaughtExceptionMonitor", error => report("uncaught_exception", error));
 };

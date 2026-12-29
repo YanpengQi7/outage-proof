@@ -77,10 +77,10 @@ Add `--faults down,hang,stop,slow` to also test slow answers.
 
 | Finding | Meaning |
 | --- | --- |
-| Crash | The whole process exits |
+| Crash | A server process exits, even if something starts a new one (since 0.3.0) |
 | Collateral damage | Endpoints that don't use the service fail or slow down too |
-| No recovery | The app is still failing 30 seconds after the service is back |
-| Long wait | Requests are still waiting after 15 seconds |
+| No recovery | 30 seconds after the service is back, an endpoint still fails, or (since 0.3.0) answers with an error or a redirect it did not give before |
+| Long wait | Requests are still waiting after 15 seconds. Before 0.3.0, not checked for `down` |
 | Stuck shutdown | The app is still running 30 seconds after `SIGTERM`. Kubernetes kills it at that point by default |
 
 Everything except a long wait must happen again in a second fresh copy before it is reported.
@@ -109,12 +109,15 @@ Toxiproxy is the better choice when:
 
 ## Limits
 
+Things marked "since 0.3.0" are on `main` first. See the [npm page](https://www.npmjs.com/package/outage-proof) for the newest published version.
+
 - Node.js apps that serve HTTP only.
 - Endpoints are found from routes, links and source code. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
 - Services reached through a Unix socket are not seen.
 - An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught.
 - `down` drops connections that are idle. Connections in the middle of a query are dropped at the end of `hang`.
+- An answer that says "all fine" with wrong or missing data is not noticed: only the status code is compared.
 - It breaks connections, not data: wrong answers and error responses from a service are not simulated.
 
 ## Development

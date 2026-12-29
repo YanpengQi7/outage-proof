@@ -32,6 +32,10 @@ export function request({ port, headers }, path, timeoutMs, keepBody = false) {
 }
 export const isLocal = key => /^(localhost|127\.|::1|\[::1)/.test(key);
 const healthy = r => r.status !== undefined && r.status < 500;
+/** 429 is left out: our own requests can cause it. */
+const level = status => status === 429 ? 0 : Math.floor(status / 100);
+/** Healthy, and no worse than without an outage: a page must not turn into an error or a redirect to the login. */
+const asBefore = (probe, r) => healthy(r) && level(r.status) <= Math.max(level(probe.status), level(probe.later ?? probe.status), 2);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function startApp(config) {
@@ -47,6 +51,10 @@ async function startApp(config) {
   closeSync(log);
   running.add(child.pid);
   const app = { exited: null, control, events: () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
+  /** Processes that serve requests. There are several in a cluster. */
+  app.servers = () => [...new Set(app.events().filter(e => e.type === "listen").map(e => e.pid))].filter(alive);
+  /** Those that ended with an error, while the start command may go on. */
+  app.lost = servers => servers.filter(pid => !alive(pid)).map(pid => app.events().findLast(e => e.type === "exit" && e.pid === pid) ?? { pid, t: Date.now(), code: null }).filter(e => e.code !== 0);
   child.on("exit", (code, signal) => { app.exited = { code, signal }; });
   const signal = s => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
   /** Ask the app to stop. Returns how long that took, or undefined if it is still running after limitMs. */
@@ -163,6 +171,8 @@ export async function discover(config, delayMs = 0) {
       }
     };
     await Promise.all(Array.from({ length: config.parallel }, worker));
+    // Some answers change by themselves, so ask again before an outage gets the blame.
+    for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
     return { probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
@@ -202,6 +212,7 @@ export async function runScenario(config, map, dependency, fault, first = false)
       await sleep(map.readyMs);
       await mustBeReady(config, app, independent.map(p => p.path), dependency);
     } else if (!await warmUp(config, app, usable.map(p => p.path), dependency)) return { dependency, fault, findings: [], untested: true };
+    const servers = app.servers();
     app.control({ [dependency]: fault });
     const until = Date.now() + config.outageMs;
     await sleep(150);
@@ -223,14 +234,14 @@ export async function runScenario(config, map, dependency, fault, first = false)
     // Ending a hang drops the app's connections, which it can take worse than the silence.
     const dropped = fault === "hang" && !crashed;
     app.control({});
+    const restoredAt = Date.now(), tested = [...dependent, ...independent];
     let recovery = [], recoveredMs;
     if (!crashed) {
-      const restored = Date.now();
       do {
         await sleep(1000);
-        recovery = await Promise.all([...dependent, ...independent].map(p => request(config, p.path, 5000)));
-        recoveredMs = Date.now() - restored;
-      } while (!recovery.every(healthy) && recoveredMs < config.recoverMs && !app.exited);
+        recovery = await Promise.all(tested.map(p => request(config, p.path, 5000)));
+        recoveredMs = Date.now() - restoredAt;
+      } while (!recovery.every((r, i) => asBefore(tested[i], r)) && recoveredMs < config.recoverMs && !app.exited);
     }
     // The process can also end a while after it last answered.
     for (const until = Date.now() + config.settleMs; !app.exited && Date.now() < until;) await sleep(100);
@@ -242,19 +253,30 @@ export async function runScenario(config, map, dependency, fault, first = false)
       add("crash", "critical", dependent.map(p => p.path), `The process exited (code ${crashed.code}, signal ${crashed.signal})${during ? "" : dropped ? ". It kept running while the dependency was silent and exited after its connections were dropped" : " after the dependency was back"}.`);
       Object.assign(findings[0], { dropped, crash: explain(app.events()) });
     } else {
-      const collateral = independent.filter(p => samples.filter(s => s.path === p.path && (!healthy(s) || s.ms > Math.max(1000, p.ms * 10))).length >= 2);
-      if (collateral.length) add("collateral", "high", collateral.map(p => p.path), "Endpoints that never use this dependency failed or slowed down too.");
-      const stuck = recovery.filter(r => !healthy(r));
-      if (stuck.length) add("no_recovery", "high", stuck.map(r => r.path), `Still failing ${config.recoverMs}ms after the dependency came back.`);
+      const lost = app.lost(servers), died = lost[0];
+      if (died) {
+        // Requests that were open on it fail as well, so other endpoints are not looked at.
+        const dropped = fault === "hang" && died.t >= restoredAt;
+        add("crash", "critical", dependent.map(p => p.path), `${lost.length} of ${servers.length} server processes exited (${died.code === null ? "killed by a signal" : `code ${died.code}`})${dropped ? " after the silent connections were dropped" : ""}. The start command kept running.`);
+        Object.assign(findings[0], { worker: true, dropped, crash: explain(app.events()) });
+      }
+      const collateral = independent.filter(p => samples.filter(s => s.path === p.path && (!asBefore(p, s) || s.ms > Math.max(1000, p.ms * 10))).length >= 2);
+      if (collateral.length && !died) add("collateral", "high", collateral.map(p => p.path), "Endpoints that never use this dependency failed or slowed down too.");
+      const stuck = recovery.filter((r, i) => !asBefore(tested[i], r));
+      if (stuck.length) add("no_recovery", "high", stuck.map(r => r.path), `Still failing ${config.recoverMs}ms after the dependency came back: ${[...new Set(stuck.map(r => r.error ?? `status ${r.status}`))].join(", ")}.`);
       const open = [...new Set(results.filter(r => r.error === "timeout").map(r => r.path))];
-      if (open.length && fault === "hang") add("long_wait", "medium", open, `Requests were still waiting after ${config.budgetMs}ms.`);
+      if (open.length && fault !== "slow") add("long_wait", "medium", open, `Requests were still waiting after ${config.budgetMs}ms.`);
     }
     return { dependency, fault, load, findings, dependent: summarize(results), independent: summarize(samples), recovery, recoveredMs, log: findings.some(f => f.kind === "crash") ? log : undefined };
   } finally { await app.stop(); }
 }
 // Prefer a report that names the origin: the final one is often the same error passing through.
 function explain(events) {
-  const reports = events.filter(e => e.type === "crash"), last = reports.at(-1);
+  const all = events.filter(e => e.type === "crash"), errors = all.filter(e => e.kind !== "process_exit");
+  // npm and other parents end themselves too, so only a server counts.
+  const servers = new Set(events.filter(e => e.type === "listen").map(e => e.pid)), exit = all.findLast(e => e.kind === "process_exit" && servers.has(e.pid));
+  // An app can also end itself after an error that it caught globally. Then the error says more.
+  const reports = exit && !errors.some(e => e.pid === exit.pid && exit.t - e.t < 10_000) ? [exit] : errors, last = reports.at(-1);
   const found = last && (reports.findLast(e => e.origin.length && e.message === last.message) ?? last);
   return found && { kind: found.kind, message: found.message, emitter: found.emitter, origin: found.origin, stack: found.stack };
 }

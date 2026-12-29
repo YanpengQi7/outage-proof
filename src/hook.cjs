@@ -27,6 +27,8 @@ function install() {
   const modeOf = key => control[key] || "pass";
   const record = event => { try { fs.appendFileSync(eventFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, ...event })}\n`); } catch { /* run ended */ } };
   if (process.env.OUTAGE_PROOF_TRACE) require("./trace.cjs")(record);
+  // A cluster or process manager replaces a crashed server, so the start command keeps running.
+  process.on("exit", code => record({ type: "exit", code }));
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
   setInterval(() => {
