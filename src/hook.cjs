@@ -27,6 +27,8 @@ function install() {
   const modeOf = key => control[key] || "pass";
   const record = event => { try { fs.appendFileSync(eventFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, ...event })}\n`); } catch { /* run ended */ } };
   if (process.env.OUTAGE_PROOF_TRACE) require("./trace.cjs")(record);
+  // A cluster or process manager replaces a crashed server, so the start command keeps running.
+  process.on("exit", code => record({ type: "exit", code }));
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
   setInterval(() => {
@@ -51,7 +53,8 @@ function install() {
     }
   });
   proxy.on("error", error => record({ type: "proxy_error", message: error.message }));
-  proxy.listen(0, "127.0.0.1"); proxy.unref();
+  // Not exclusive, a cluster would share this port and hand one worker's connection to another.
+  proxy.listen({ port: 0, host: "127.0.0.1", exclusive: true }); proxy.unref();
 
   async function bridge(client, { key, host, port }) {
     const upstream = new net.Socket();
@@ -113,6 +116,7 @@ function install() {
     const [options, callback] = net._normalizeArgs(args), web = this instanceof http.Server || this instanceof https.Server || this instanceof http2;
     if (!web || !options.port || ownPort) return listen.apply(this, args);
     ownPort = Number(options.port);
+    this.once("listening", () => record({ type: "serve" }));
     this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: ownPort, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
     return listen.call(this, { ...options, port: appPort }, callback ?? undefined);
   };

@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Work with Next.js apps that keep their home page in `app/page`. 0.2.2 stopped with `Cannot read properties of undefined (reading 'replace')`.
+- Report a server process that crashes while the start command goes on, such as a worker that `cluster` replaces.
+- Keep the connections of `cluster` workers apart. One worker could get another's, so requests timed out at random.
+- Report requests that still wait after 15 seconds when a service refuses connections, not only when it is silent.
+- Report an endpoint that turns into an error or a redirect, such as a page that asks for a login, and stays that way after the service is back. Until now any answer below 500 counted as working.
+- When the app calls `process.exit` itself, name the line in `fix.md`.
 
 ## 0.2.2 (2026-12-24)
 

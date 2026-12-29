@@ -1,5 +1,6 @@
 // FIXED=1 is the repaired version of the same app.
 import { EventEmitter } from "node:events";
+import cluster from "node:cluster";
 import http from "node:http";
 import net from "node:net";
 const upstream = process.env.UPSTREAM, fixed = process.env.FIXED === "1";
@@ -19,7 +20,8 @@ if (process.env.SUBSCRIBE) {
 // Like a lazy pg.Pool: opened by the first request, and it reports the loss of an idle connection as an "error" event.
 const pooled = new EventEmitter();
 if (fixed) pooled.on("error", () => {});
-let idle, first;
+let idle, first, loggedOut = false, claimed = 0, asked = 0;
+function giveUp() { process.exit(3); }
 let active = 0; const waiting = [];
 const pool = async fn => { if (active >= 10) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } };
 const server = http.createServer(async (req, res) => {
@@ -54,6 +56,22 @@ const server = http.createServer(async (req, res) => {
     // The broken version keeps the result of its first attempt, even if that was a failure.
     try { await (fixed ? fetch(upstream, { signal: AbortSignal.timeout(1000) }) : first ??= fetch(upstream)); return send(200, "ok"); } catch { return send(503, "unavailable"); }
   }
+  if (req.url === "/giveup") {
+    // Ends the process on purpose when the service is lost.
+    try { await fetch(upstream, { signal: AbortSignal.timeout(1000) }); return send(200, "ok"); } catch { return fixed ? send(503, "unavailable") : giveUp(); }
+  }
+  if (req.url === "/retry") {
+    // The broken version tries again for ever and tells nobody.
+    for (;;) try { await fetch(upstream, { signal: AbortSignal.timeout(500) }); return send(200, "ok"); } catch { if (fixed) return send(503, "unavailable"); await new Promise(r => setTimeout(r, 200)); }
+  }
+  if (req.url === "/session") {
+    // The broken version treats a failed lookup as "not logged in", and remembers it.
+    if (loggedOut) return process.env.LOGIN === "redirect" ? res.writeHead(302, { location: "/login" }).end() : send(401, "log in");
+    try { await fetch(upstream, { signal: AbortSignal.timeout(1000) }); return send(200, "ok"); } catch { loggedOut = !fixed; return send(503, "unavailable"); }
+  }
+  // Answers with another status the second time, whatever the service does.
+  if (req.url === "/once-only") { await fetch(upstream, { signal: AbortSignal.timeout(1000) }).catch(() => {}); return send(claimed++ ? 410 : 200, "gift"); }
+  if (req.url === "/limited") { await fetch(upstream, { signal: AbortSignal.timeout(1000) }).catch(() => {}); return send(++asked > 25 ? 429 : 200, "ok"); }
   if (req.url === "/impatient") { fetch(upstream, { signal: AbortSignal.timeout(500) }); return send(200, "ok"); }
   if (req.url === "/forgotten") { const p = forgotten(); if (fixed) p.catch(() => {}); return send(200, "ok"); }
   if (req.url === "/late") {

@@ -35,6 +35,7 @@ const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) 
 const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
 const WORDS = { down: "goes down", hang: "stops answering", slow: "gets slow", stop: "stops answering during shutdown" };
 const when = f => `When ${f.dependency} ${WORDS[f.fault]}${f.dropped ? " and then drops its connections" : ""}${f.first ? " before its first use" : ""}`;
+const title = f => f.worker ? "a server process crashes" : TITLE[f.kind];
 const TITLE = { crash: "the whole app crashes", collateral: "endpoints that don't use it fail too", no_recovery: "the app stays broken after it comes back", long_wait: "requests wait over 15s", stuck_shutdown: "the app doesn't stop" };
 
 if (cli.demo) await import("../examples/demo/run.mjs");
@@ -73,7 +74,7 @@ else try {
       if (untested) skipped.add(dependency);
       else if (!findings.length) console.log(`${green("ok")}     ${when(event.result)}, the app copes`);
       for (const f of findings) {
-        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when(f)}, ${TITLE[f.kind]}`);
+        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when(f)}, ${title(f)}`);
         if (f.crash?.origin.length) console.log(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${(f.crash.origin.some(l => !l.includes("node_modules")) ? f.crash.origin.filter(l => !l.includes("node_modules")).slice(0, 1) : f.crash.origin.slice(0, 2)).join("\n       at ")}`));
       }
     }
@@ -88,7 +89,7 @@ else try {
     lost = before.map.probes.filter(p => p.healthy && !report.map.probes.some(q => q.path === p.path && q.healthy));
     const ran = f => report.scenarios.some(s => s.dependency === f.dependency && s.fault === f.fault);
     if (before.findings.length) console.log("\nSince the last run:");
-    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${when(f).slice(5)}: ${TITLE[f.kind]}`);
+    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${when(f).slice(5)}: ${title(f)}`);
     // A broken endpoint must not look like a fix.
     for (const p of lost) console.log(`  ${red("no longer works")} ${p.path}`);
   }
