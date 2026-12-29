@@ -8,6 +8,10 @@
 - Report requests that still wait after 15 seconds when a service refuses connections, not only when it is silent.
 - Report an endpoint that turns into an error or a redirect, such as a page that asks for a login, and stays that way after the service is back. Until now any answer below 500 counted as working.
 - When the app calls `process.exit` itself, name the line in `fix.md`.
+- Add `--outage <seconds>`. Some clients give up after a while and never connect again, which an outage of three seconds does not show.
+- Run more copies at once, so a run takes less time, and add `--parallel <n>` to change it. A computer with four cores now runs three instead of one.
+- Stop the copies of the app on Ctrl+C. They used to keep running.
+- Refuse an unknown name in `--faults`. It used to break nothing and report that the app copes.
 - Find endpoints behind a prefix in Fastify, Koa and Hono apps. Until now, none or only a few of these were found.
 - Look for new endpoints on every run. Until now, a second run tested only the endpoints of the first, unless you used `--fresh`.
 - Skip guessed paths that get the same page as any unknown path.

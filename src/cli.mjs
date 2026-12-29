@@ -4,7 +4,7 @@ import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { brief } from "./brief.mjs";
 import { startCommand } from "./detect.mjs";
-import { inspect, isLocal } from "./runner.mjs";
+import { copies, FAULTS, inspect, isLocal } from "./runner.mjs";
 
 const HELP = `Usage: outage-proof [options] [-- start command]
 
@@ -16,6 +16,9 @@ The copies use the real services in your app's settings. Never point it at produ
   --path <path>      Test this path. Repeat for more. Default: found automatically
   --header <k: v>    Send this header, e.g. for authentication. Repeat for more
   --faults <list>    down,hang,stop,slow. Default: down,hang,stop
+  --outage <seconds> How long each outage lasts at least. Default: 3. Use 30 or more to find
+                     clients that give up after a while
+  --parallel <n>     Copies of the app to run at once. Default: one less than the CPU cores, at most 4
   --config <file>    Read options from a JSON file
   --fresh            Ignore the previous report
   --demo             Show it on a small shop that comes with it. Takes about a minute
@@ -26,9 +29,14 @@ for (let i = 0; i < flags.length; i++) {
   const name = flags[i].replace(/^--/, "");
   if (["help", "fresh", "demo"].includes(name)) cli[name] = true;
   else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
-  else if (["faults", "config"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
+  else if (["faults", "config", "outage", "parallel"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
   else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
 }
+const unknown = cli.faults?.split(",").filter(f => ![...FAULTS, "slow"].includes(f));
+if (unknown?.length) { console.error(`Unknown fault: ${unknown.join(", ")}. Use down, hang, stop or slow.`); process.exit(2); }
+for (const name of ["outage", "parallel"]) if (cli[name] && !(Number(cli[name]) >= 1)) { console.error(`--${name} needs a number of at least 1.`); process.exit(2); }
+// Copies of the app run in their own process groups, so Ctrl+C does not reach them. Ending normally stops them.
+for (const [name, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(name, () => process.exit(128 + number));
 if (cli.help) { console.log(HELP); process.exit(0); }
 
 const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
@@ -48,13 +56,15 @@ else try {
   if (!before?.map.probes.some(p => p.healthy)) before = undefined;
   const headers = Object.fromEntries(cli.header.map(h => [h.slice(0, h.indexOf(":")).trim().toLowerCase(), h.slice(h.indexOf(":") + 1).trim()]));
   const config = {
-    parallel: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 3))), ...file, cwd,
+    parallel: copies(availableParallelism()), ...file, cwd,
     start: split >= 0 ? args.slice(split + 1).join(" ") : file.start ?? startCommand(cwd),
     headers: { ...file.headers, ...headers },
     probes: cli.path.length ? cli.path : file.probes ?? (before?.map.chosen ? before.map.probes.map(p => p.path) : undefined),
     // Test the same endpoints again, and look for new ones.
     ...(before && !before.map.chosen && { also: before.map.probes.map(p => p.path), seen: before.map.tried?.filter(p => p.status < 400).map(p => p.path) }),
     ...(cli.faults && { faults: cli.faults.split(",") }),
+    ...(cli.outage && { outageMs: Number(cli.outage) * 1000 }),
+    ...(cli.parallel && { parallel: Math.floor(Number(cli.parallel)) }),
   };
   console.log(`${dim("start")}  ${config.start}`);
   const skipped = new Set();
@@ -99,6 +109,6 @@ else try {
   if (report.findings.length) {
     writeFileSync(join(out, "fix.md"), report.findings.map(brief).join("\n---\n\n"));
     console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
-  } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); }
+  } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
   process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
 } catch (error) { console.error(red(error.message)); process.exitCode = 2; }

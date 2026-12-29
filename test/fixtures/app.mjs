@@ -21,6 +21,8 @@ if (process.env.SUBSCRIBE) {
 const pooled = new EventEmitter();
 if (fixed) pooled.on("error", () => {});
 let idle, first, loggedOut = false, claimed = 0, asked = 0;
+let fails = 0, watching;
+async function watch() { if (watching) return; watching = true; while (fixed || fails < 12) { await fetch(upstream, { signal: AbortSignal.timeout(500) }).then(r => { fails = 0; return r.text(); }, () => { fails++; }); await new Promise(r => setTimeout(r, 500)); } }
 function giveUp() { process.exit(3); }
 let active = 0; const waiting = [];
 const pool = async fn => { if (active >= 10) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } };
@@ -56,6 +58,8 @@ const server = http.createServer(async (req, res) => {
     // The broken version keeps the result of its first attempt, even if that was a failure.
     try { await (fixed ? fetch(upstream, { signal: AbortSignal.timeout(1000) }) : first ??= fetch(upstream)); return send(200, "ok"); } catch { return send(503, "unavailable"); }
   }
+  // Checks the service in the background, like a client that connects again, and the broken version stops after 12 failures.
+  if (req.url === "/reconnect") { watch(); return fails > 11 && !fixed ? send(503, "gave up") : send(200, "ok"); }
   if (req.url === "/giveup") {
     // Ends the process on purpose when the service is lost.
     try { await fetch(upstream, { signal: AbortSignal.timeout(1000) }); return send(200, "ok"); } catch { return fixed ? send(503, "unavailable") : giveUp(); }
