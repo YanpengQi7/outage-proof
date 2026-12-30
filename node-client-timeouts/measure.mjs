@@ -19,7 +19,7 @@ function start(job) {
   child.stderr.on("data", c => { stderr = (stderr + c).slice(0, 20_000); });
   child.on("message", m => { got[m.type] = { ...m, at: performance.now() }; wait[m.type]?.(got[m.type]); });
   const next = type => got[type] ? Promise.resolve(got[type]) : new Promise(r => { wait[type] = r; });
-  const exit = new Promise(r => child.on("exit", (code, signal) => r({ code, signal, at: performance.now(), stderr })));
+  const exit = new Promise(r => child.on("exit", (code, signal) => { const at = performance.now(); child.on("close", () => r({ code, signal, at, stderr })); }));
   return { job, next, exit, got, send: m => { if (child.connected) child.send(m); }, kill: () => child.kill("SIGKILL"), ended: () => child.exitCode !== null || child.signalCode !== null };
 }
 async function ready(workers) {
@@ -29,7 +29,8 @@ async function ready(workers) {
   }));
 }
 const row = (w, more) => ({ client: w.job.client, case: w.job.kind, variant: w.job.variant, ...(w.job.fix && { change: w.job.fix }), ...more });
-const reason = stderr => /^(?:Uncaught )?\w*Error: .*$/m.exec(stderr)?.[0].slice(0, 200) ?? stderr.slice(-300);
+// The errors of a Postgres server are called "error", in lower case.
+const reason = stderr => /^(?:Uncaught )?\w*error: .*$/im.exec(stderr)?.[0].slice(0, 200) ?? `unknown: ${stderr.slice(-300)}`;
 const pick = m => m && { ms: m.ms, ok: m.ok, ...(m.error && { error: m.error }) };
 
 async function untilUp(name) {

@@ -44,7 +44,7 @@ function change(client, c) {
   return parts.join(" and ");
 }
 
-const wrong = [];
+const wrong = rounds.flat().filter(r => r.died !== undefined && !/^\w*error: [^\n]+$/i.test(r.died)).map(r => `${r.client}, ${r.case}: ended for an unknown reason: ${r.died}`);
 for (const [client, { fix }] of Object.entries(CLIENTS)) {
   for (const r of rowsOf(client, "control", "default")) if (!r.ok || r.exitMs === undefined) wrong.push(`${client}: closing did not end the process while the server answered`);
   for (const [kind, c] of Object.entries(fix)) {
