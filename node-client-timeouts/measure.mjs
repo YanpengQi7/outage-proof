@@ -33,14 +33,16 @@ const pick = m => m && { ms: m.ms, ok: m.ok, ...(m.error && { error: m.error }) 
 
 async function untilUp(name) {
   const { port } = SERVERS[name], client = Object.keys(CLIENTS).find(c => CLIENTS[c].server === name);
+  let problem;
   for (let i = 0; i < 90; i++) {
     const w = start({ client, kind: "query", port });
     const up = await Promise.race([w.next("ready"), w.exit, sleep(5000)]);
     w.kill();
     if (up?.type === "ready") return;
+    problem = up?.stderr ?? "no answer";
     await sleep(1000);
   }
-  throw new Error(`${name} did not start.`);
+  throw new Error(`${name} did not start. ${client} says: ${problem}\n${execFileSync("sh", ["-c", `docker logs --tail 30 ${box(name)} 2>&1`], { encoding: "utf8" })}`);
 }
 
 /** Everything that needs a silent server runs in the same frozen period, each in its own process. */
