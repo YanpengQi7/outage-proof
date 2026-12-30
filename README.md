@@ -12,7 +12,7 @@ No code changes, no config, no dependencies.
 
 ## An ordinary app, six outages, six problems
 
-[This 20-line Fastify app](examples/postgres-redis/server.mjs) uses `pg` and `ioredis` with their default settings. `outage-proof` broke Postgres and Redis in three ways each, and the app failed every time:
+[This small Fastify app](examples/postgres-redis/server.mjs) uses `pg` and `ioredis` with their default settings. `outage-proof` broke Postgres and Redis in three ways each, and the app failed every time:
 
 ```
 BROKEN When 127.0.0.1:5432 goes down, the whole app crashes
