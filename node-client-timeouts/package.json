@@ -1,0 +1,7 @@
+{
+  "name": "node-client-timeouts",
+  "private": true,
+  "type": "module",
+  "scripts": { "measure": "node measure.mjs", "page": "node page.mjs" },
+  "dependencies": { "ioredis": "latest", "mongodb": "latest", "mysql2": "latest", "pg": "latest", "postgres": "latest", "redis": "latest" }
+}

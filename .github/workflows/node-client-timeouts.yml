@@ -1,0 +1,36 @@
+# Measures the Node.js clients again with their newest versions. It is slow, so it does not run on every push.
+name: Node.js client timeouts
+on:
+  schedule:
+    - cron: "41 7 * * 3"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Seconds to wait for a client before calling it "still waiting"
+        default: "120"
+      rounds:
+        description: How often to measure everything
+        default: "3"
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: node-client-timeouts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: node measure.mjs
+        env:
+          LIMIT: ${{ inputs.limit || '120' }}
+          ROUNDS: ${{ inputs.rounds || '3' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: node-client-timeouts/results.json
