@@ -9,6 +9,7 @@
 - Show in a terminal how many outages are done. A run could be silent for a minute.
 - Accept `--path=/orders` as well as `--path /orders`, and add `--version`.
 - Say that Node.js is too old instead of failing halfway.
+- Start the app with the Node.js that runs `outage-proof` when the shell finds no other `node`.
 
 ## 0.3.0 (2026-12-29)
 

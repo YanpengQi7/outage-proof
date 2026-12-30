@@ -92,7 +92,7 @@ test("refuses an unknown fault or number", () => withApp(async run => {
 test("stops the copies of the app when it is interrupted", () => withApp(async (_, cwd) => {
   writeFileSync(join(cwd, "main.mjs"), 'import http from "node:http"; import { writeFileSync } from "node:fs"; writeFileSync("pid", String(process.pid)); http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);');
   const tool = spawn(process.execPath, [here("../src/cli.mjs")], { cwd, stdio: "ignore" }), ended = new Promise(r => tool.once("exit", r));
-  while (!existsSync(join(cwd, "pid"))) await new Promise(r => setTimeout(r, 50));
+  for (let i = 0; !existsSync(join(cwd, "pid")); i++) { assert.ok(i < 400 && tool.exitCode === null, "The app did not start."); await new Promise(r => setTimeout(r, 50)); }
   await new Promise(r => setTimeout(r, 300));
   tool.kill("SIGINT");
   assert.equal(await ended, 130);

@@ -3,7 +3,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync }
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { candidates, choose, freePorts, links, scanSource } from "./detect.mjs";
 
@@ -57,7 +57,8 @@ async function startApp(config) {
   const log = openSync(join(dir, "app.log"), "w");
   const child = spawn(config.start.replaceAll("{port}", String(config.port)), {
     cwd: config.cwd, shell: true, detached: true, stdio: ["ignore", log, log],
-    env: { ...process.env, PATH: `${join(config.cwd, "node_modules", ".bin")}${delimiter}${process.env.PATH}`, PORT: String(config.port), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
+    // Last comes the folder of this Node.js, for a shell that has no other.
+    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
       NODE_OPTIONS: `${config.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(HOOK)}`.trim() },
   });
   closeSync(log);
