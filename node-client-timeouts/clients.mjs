@@ -54,15 +54,16 @@ export const CLIENTS = {
     // The README waits for connect() before the first command.
     query: async (client, _, awaitConnect = true) => { if (!client.isOpen) { const connected = client.connect(); if (awaitConnect) await connected; else connected.catch(quiet); } return client.get("key"); },
     close: client => client.close(),
-    fix: { refused: { awaitConnect: false }, connect: { awaitConnect: false }, query: { options: { commandOptions: { timeout: 2000, rejectInFlight: true } } }, closeBusy: LIMIT_CLOSE },
+    fix: { refused: { awaitConnect: false }, connect: { awaitConnect: false, options: { commandOptions: { timeout: 2000, rejectInFlight: true } } }, query: { options: { commandOptions: { timeout: 2000, rejectInFlight: true } } }, closeBusy: LIMIT_CLOSE },
     tried: { connect: [{ options: { socket: { connectTimeout: 2000 } } }], query: [{ options: { commandOptions: { timeout: 2000 } } }] },
   },
   mongodb: {
     server: "mongo",
     open: async (port, options) => new (await import("mongodb")).MongoClient(`mongodb://127.0.0.1:${port}`, options),
-    query: (client, options) => client.db("test").collection("things").findOne({}, options),
+    // connect() is optional. `signalMs` stands for an AbortSignal, which cannot be sent to the worker.
+    query: async (client, { signalMs, ...options } = {}, awaitConnect = false) => { if (awaitConnect) await client.connect(); return client.db("test").collection("things").findOne({}, { ...options, ...(signalMs && { signal: AbortSignal.timeout(signalMs) }) }); },
     close: client => client.close(),
-    fix: { refused: { options: { serverSelectionTimeoutMS: 2000 } }, connect: { options: { serverSelectionTimeoutMS: 2000 } }, query: { options: { socketTimeoutMS: 2000, serverSelectionTimeoutMS: 2000 } }, closeBusy: LIMIT_CLOSE },
-    tried: { query: [{ options: { socketTimeoutMS: 2000 } }, { options: { timeoutMS: 2000 } }, { query: { maxTimeMS: 2000 } }] },
+    fix: { refused: { options: { serverSelectionTimeoutMS: 2000 } }, connect: { options: { serverSelectionTimeoutMS: 2000 }, awaitConnect: true }, query: { query: { signalMs: 2000 } }, closeBusy: LIMIT_CLOSE },
+    tried: { connect: [{ options: { serverSelectionTimeoutMS: 2000 } }], query: [{ options: { socketTimeoutMS: 2000 } }, { options: { socketTimeoutMS: 2000, connectTimeoutMS: 2000 } }, { options: { timeoutMS: 2000 } }, { query: { maxTimeMS: 2000 } }] },
   },
 };
