@@ -1,0 +1,135 @@
+// Writes README.md from results.json, or prints it with --print. Every result on the page comes from there.
+// Ends with an error, and writes nothing, if a control or a fix did not do what the page would say.
+import { readFileSync, writeFileSync } from "node:fs";
+import { inspect } from "node:util";
+import { CLIENTS } from "./clients.mjs";
+
+const at = name => new URL(name, import.meta.url);
+const { date, node, limitMs, exitMs, clients, servers, rounds } = JSON.parse(readFileSync(at("./results.json"), "utf8"));
+const LIMIT = `${limitMs / 1000} s`, SOON = 1500;
+const TEXT = {
+  pg: { title: "pg (node-postgres): query hangs, pool.connect() waits, \"Connection terminated unexpectedly\"", make: "new Pool" },
+  postgres: { title: "postgres (Postgres.js): query hangs, sql.end() never returns", make: "postgres" },
+  mysql2: { title: "mysql2: query hangs, pool.end() waits", make: "mysql.createPool" },
+  ioredis: { title: "ioredis: command hangs, quit() waits, \"max retries per request\"", make: "new Redis" },
+  redis: { title: "redis (node-redis): connect() hangs, command never returns, \"Socket closed unexpectedly\"", make: "createClient" },
+  mongodb: { title: "mongodb: slow to fail, \"Topology is closed\"", make: "new MongoClient" },
+};
+const WHEN = { refused: "Nothing listens on the port", connect: "The server accepts the connection and says nothing", query: "The server goes silent, then a query", closeIdle: "Closing an idle client, server silent", closeBusy: "Closing while a query waits, server silent" };
+
+/** All rounds of one measurement. */
+const rowsOf = (client, kind, variant, change) => rounds.map(r => r.find(x => x.client === client && x.case === kind && x.variant === variant && (!change || JSON.stringify(x.change) === JSON.stringify(change)))).filter(Boolean);
+const seconds = rows => { const s = rows.map(r => r.ms / 1000), low = Math.min(...s), high = Math.max(...s), show = n => n < 10 ? n.toFixed(1) : String(Math.round(n)); return show(low) === show(high) ? `${show(low)} s` : `${show(low)} to ${show(high)} s`; };
+/** One result in words. Rounds that ended in different ways are all shown. */
+function result(rows, kind) {
+  const said = rows.map(r => {
+    if (r.died) return `the process crashes: \`${r.died}\``;
+    if (r.waitingMs) return `**still waiting after ${r.waitingMs / 1000} s**`;
+    const same = rows.filter(x => x.ms !== undefined), soon = same.every(x => x.ms < SOON);
+    if (kind === "restart") return r.ok ? "works again" : `fails: \`${r.error}\``;
+    if (kind.startsWith("close")) return `${r.ok ? "closes" : "gives up"} ${soon ? "at once" : `after ${seconds(same)}`}${r.stillRunningMs ? `, but **the process is still running ${exitMs / 1000} s later**` : ""}`;
+    return `${r.ok ? "works" : "error"} ${soon ? "at once" : `after ${seconds(same)}`}`;
+  });
+  return [...new Set(said)].join(", or ");
+}
+const code = value => inspect(value, { breakLength: Infinity, depth: 5 });
+function change(client, c) {
+  const { options, query, awaitConnect } = c, parts = [];
+  if (c.limit) return "[a time limit around the close](#close-with-a-time-limit)";
+  if (options) parts.push(`\`${TEXT[client].make}(${code(options)})\``);
+  if (query?.signalMs) parts.push(`\`{ signal: AbortSignal.timeout(${query.signalMs}) }\` as a query option`);
+  else if (query) parts.push(`\`${code(query)}\` as a query option`);
+  if (awaitConnect === true) parts.push("`await client.connect()` before each query");
+  if (awaitConnect === false) parts.push("`connect()` without `await`, with a `catch`");
+  return parts.join(" and ");
+}
+
+const wrong = [];
+for (const [client, { fix }] of Object.entries(CLIENTS)) {
+  for (const r of rowsOf(client, "control", "default")) if (!r.ok || r.exitMs === undefined) wrong.push(`${client}: closing did not end the process while the server answered`);
+  for (const [kind, c] of Object.entries(fix)) {
+    const rows = rowsOf(client, kind, "fix", c);
+    if (rows.length !== rounds.length || rows.some(r => r.ms === undefined || r.ms > 10_000 || r.stillRunningMs || (r.again && !r.again.ok) || r.again === "still waiting")) wrong.push(`${client}: the fix for "${kind}" did not work: ${JSON.stringify(rows)}`);
+  }
+}
+if (wrong.length) { console.error(wrong.join("\n")); process.exit(1); }
+
+const table = (head, rows) => [head, head.map(() => "---"), ...rows].map(r => `| ${r.join(" | ")} |`).join("\n");
+const names = Object.keys(CLIENTS), kinds = Object.keys(WHEN);
+const summary = table(["", ...names.map(n => `\`${n}\` ${clients[n]}`)], [
+  ...kinds.map(k => [WHEN[k], ...names.map(n => result(rowsOf(n, k, "default"), k))]),
+  ["The server restarts while the client is idle, and nobody listens for `error`", ...names.map(n => result(rowsOf(n, "restart", "default"), "restart"))],
+]);
+
+const sections = names.map(n => {
+  const { fix, tried = {}, listen } = CLIENTS[n], notes = [];
+  const fixes = Object.entries(fix).map(([k, c]) => [WHEN[k], result(rowsOf(n, k, "default"), k), change(n, c), result(rowsOf(n, k, "fix", c), k)]);
+  if (listen && rowsOf(n, "restart", "default").some(r => r.died)) fixes.push(["The server restarts while the client is idle", result(rowsOf(n, "restart", "default"), "restart"), "[a listener for `error`](#listen-for-errors)", result(rowsOf(n, "restart", "fix"), "restart")]);
+  const others = Object.entries(tried).flatMap(([k, list]) => list.map(c => [WHEN[k], change(n, c), result(rowsOf(n, k, "tried", c), k)]));
+  const stuck = rowsOf(n, "connect", "default").filter(r => r.again?.ok === false);
+  if (stuck.length) notes.push(`After the first query failed, the server answered again, but the next query on the same client failed at once with \`${stuck[0].again.error}\`. An explicit \`connect()\` made the client work again.`);
+  if (n === "postgres" && rowsOf(n, "query", "fix").every(r => r.ms > 4000)) notes.push("The error comes later than `query_timeout`, because the client first asks the server to cancel the query and waits `cancel_timeout` for that, 5 seconds by default.");
+  return [`## ${TEXT[n].title}`, `Version ${clients[n]}, with ${servers[CLIENTS[n].server].image.split(":")[0]} ${servers[CLIENTS[n].server].version}.`,
+    table(["What happens", "By default", "Change", "Then"], fixes), ...notes,
+    ...(others.length ? ["Other settings that sound right, measured the same way:", table(["What happens", "Setting", "Result"], others)] : [])].join("\n\n");
+});
+
+const page = `<!-- Written by page.mjs from results.json. Do not edit it by hand. -->
+# Node.js database client timeouts: what happens when the server hangs
+
+Your query never returns, or your app does not shut down. Then the database may not be down but silent: the connection is open, and no answer comes. This page shows what \`pg\`, \`postgres\`, \`mysql2\`, \`ioredis\`, \`redis\` and \`mongodb\` do then with their default settings, and which setting changes it.
+
+Everything here was measured against real servers on ${date}, with Node.js ${node}. Each case ran ${rounds.length === 1 ? "once" : `${rounds.length} times`}, and waited up to ${LIMIT}.
+
+${summary}
+
+"Still waiting after ${LIMIT}" is what was measured. It does not say that the client waits forever.
+
+The changes below use 2 seconds, to keep the test short. Choose a limit that is longer than your slowest normal query. A client that gives up does not stop the server: a write may still have happened.
+
+${sections.join("\n\n")}
+
+## Close with a time limit
+
+The same few lines work for every client here:
+
+\`\`\`js
+process.on("SIGTERM", async () => {
+  const limit = new Promise(resolve => setTimeout(resolve, 2000));
+  await Promise.race([pool.end(), limit]); // or quit(), close(), sql.end()
+  process.exit(0);
+});
+\`\`\`
+
+\`process.exit\` matters too. A client can report that it is closed while its connection still keeps the process alive. With more than one thing to close, [bowout](https://github.com/YanpengQi7/bowout) shares one time limit between them.
+
+## Listen for errors
+
+\`pg\` and \`redis\` report a lost idle connection as an \`error\` event. In Node.js, an \`error\` event that nobody listens for ends the process.
+
+\`\`\`js
+pool.on("error", error => console.error("postgres:", error.message));
+\`\`\`
+
+## How it was measured
+
+- The servers run in Docker: ${Object.values(servers).map(s => `${s.image.split(":")[0]} ${s.version}`).join(", ")}. \`docker pause\` freezes them. The system still accepts connections and data for a frozen server, but nothing answers.
+- Each case runs in its own process with the client's default settings, plus an \`error\` listener where the client has one. The query is as small as possible, such as \`SELECT 1\`. The client answers one query before the server is frozen, except in the first two rows.
+- As a control, each client is also closed while the server answers. Then the process ends by itself.
+- After the freeze, each client gets another query, to see if it works again.
+- Not measured: TLS, clusters, and networks that lose packets. When packets are lost, the operating system can end the connection after a while, which it does not do for a frozen server.
+
+The numbers are in [results.json](results.json), and the code is in [measure.mjs](measure.mjs) and [clients.mjs](clients.mjs). To run it again on Linux with Docker:
+
+\`\`\`sh
+npm install && npm run measure && npm run page
+\`\`\`
+
+A [weekly job](../.github/workflows/node-client-timeouts.yml) does this with the newest versions of the clients.
+
+## Related
+
+- [outage-proof](../README.md) does the same to your own app: it freezes each service the app uses and shows what else stops working.
+- [node-timeouts](https://github.com/ankane/node-timeouts) lists the timeout settings of more Node.js packages.
+`;
+if (process.argv.includes("--print")) process.stdout.write(page); else writeFileSync(at("./README.md"), page);

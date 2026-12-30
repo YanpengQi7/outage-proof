@@ -41,6 +41,10 @@ stuck  When 127.0.0.1:6379 stops answering during shutdown, the app doesn't stop
 
 Both crashes were reproduced without this tool before being reported. They came from testing five database-backed apps ([how it went](https://dev.to/yanpengqi7/i-took-the-database-away-from-five-open-source-apps-5143)). Version 0.2.2 was run on all five again and finds the same two crashes. The other three, Kutt 3.2.7, Unleash 8.4.0 and PostGraphile 5.3.0, kept running, but left requests waiting for more than 15 seconds when a service stopped answering.
 
+## What the clients do by default
+
+A silent database is worse than a dead one. [This page](node-client-timeouts/README.md) shows what `pg`, `postgres`, `mysql2`, `ioredis`, `redis` and `mongodb` do when their server hangs, measured against real servers: with default settings, a query on five of the six was still waiting after two minutes. It also shows the setting that ends each wait, and settings that sound right but do not.
+
 ## Try it
 
 > [!WARNING]

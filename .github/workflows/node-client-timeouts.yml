@@ -34,3 +34,31 @@ jobs:
         with:
           name: results
           path: node-client-timeouts/results.json
+  # Apart from the job above, because that one runs code from npm and must not be able to write here.
+  publish:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: node-client-timeouts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: results
+          path: node-client-timeouts
+      # Stops here if a client changed so much that a change on the page no longer helps.
+      - run: node node-client-timeouts/page.mjs
+      - name: Commit the new results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add node-client-timeouts/results.json node-client-timeouts/README.md
+          git diff --cached --quiet && exit 0
+          git commit -m "Measure the Node.js clients again"
+          git pull --rebase
+          git push
