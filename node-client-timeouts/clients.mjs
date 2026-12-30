@@ -45,7 +45,7 @@ export const CLIENTS = {
     query: client => client.get("key"),
     close: client => client.quit(),
     fix: { refused: { options: { maxRetriesPerRequest: 1 } }, connect: { options: { commandTimeout: 2000 } }, query: { options: { commandTimeout: 2000 } }, closeIdle: LIMIT_CLOSE, closeBusy: LIMIT_CLOSE },
-    tried: { connect: [{ options: { connectTimeout: 2000 } }], query: [{ options: { connectTimeout: 2000 } }, { options: { maxRetriesPerRequest: 1 } }], closeIdle: [{ options: { commandTimeout: 2000 } }] },
+    tried: { connect: [{ options: { connectTimeout: 2000 } }], query: [{ options: { connectTimeout: 2000 } }, { options: { maxRetriesPerRequest: 1 } }, { options: { socketTimeout: 2000 } }], closeIdle: [{ options: { commandTimeout: 2000 } }, { options: { socketTimeout: 2000 } }], closeBusy: [{ options: { socketTimeout: 2000 } }] },
   },
   redis: {
     server: "redis",
