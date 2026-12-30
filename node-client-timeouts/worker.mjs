@@ -20,7 +20,8 @@ if (kind === "restart") {
   let busy;
   if (kind === "closeBusy") { busy = timed(query); await new Promise(r => setTimeout(r, 500)); }
   const closed = await timed(() => Promise.race([spec.close(client), ...(fix.limit ? [new Promise(r => setTimeout(r, fix.limit))] : [])]));
-  process.send({ type: "done", ...closed });
+  // Exiting before the message is out would lose it.
+  await new Promise(r => process.send({ type: "done", ...closed }, r));
   if (fix.limit) process.exit(0);
   // Nothing of ours keeps the process alive from here on, so it ends as soon as the client lets go.
   process.removeAllListeners("message");
