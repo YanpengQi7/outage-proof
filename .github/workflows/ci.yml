@@ -58,3 +58,40 @@ jobs:
           comment: false
       - name: The broken shop must have failed
         run: test "${{ steps.broken.outcome }}" = failure
+  # The other tests use small stand-ins. This one breaks a real Postgres and a real Redis, seen through their usual clients.
+  postgres-redis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:8
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: examples/postgres-redis
+    env:
+      DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - name: The app with default settings must fail
+        run: |
+          set +e; node ../../src/cli.mjs | tee output.txt; code=${PIPESTATUS[0]}; set -e
+          cat .outage-proof/fix.md
+          test "$code" = 1
+          grep -q "When 127.0.0.1:5432 goes down, the whole app crashes" output.txt
+          grep -q "at .*server.mjs" output.txt
+      - name: The fixed app must pass
+        run: |
+          node ../../src/cli.mjs -- node fixed.mjs | tee output.txt
+          grep -q "No problems found" output.txt

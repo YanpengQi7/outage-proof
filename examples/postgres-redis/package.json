@@ -1,0 +1,7 @@
+{
+  "name": "postgres-redis-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "fastify": "5.12.10", "ioredis": "6.2.0", "pg": "8.23.1" }
+}
