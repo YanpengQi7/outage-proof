@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it as test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { freePorts } from "../src/detect.mjs";
 
 const here = p => fileURLToPath(new URL(p, import.meta.url));
 /** Calls use(run, cwd) with a copy of the simple app and an upstream for it. */
@@ -62,7 +63,24 @@ http.createServer(async (req, res) => { try { res.end(await (r.routes[req.url] ?
   assert.equal(second.code, 1, second.text);
   // Paths given by hand stay the only ones.
   await run(["--fresh", "--faults", "down", "--path", "/api/about"]);
-  assert.match((await run(["--faults", "down"])).text, /found {2}1 endpoints to test\n/);
+  assert.match((await run(["--faults", "down"])).text, /found {2}1 endpoint to test\n/);
+}));
+test("says which service was not running", () => withApp(async (run, cwd) => {
+  const port = await freePorts(1), env = { UPSTREAM: `http://127.0.0.1:${port}/`, FIXED: "1" };
+  writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+http.createServer(async (req, res) => { try { res.end(req.url === "/stock" ? await (await fetch(process.env.UPSTREAM)).text() : '<a href="/stock">Stock</a>'); } catch { res.statusCode = 503; res.end(); } }).listen(process.env.PORT);`);
+  const partly = await run(["--faults=down"], env);
+  assert.equal(partly.code, 2, partly.text);
+  assert.match(partly.text, new RegExp(`could not reach 127\\.0\\.0\\.1:${port} \\(ECONNREFUSED\\)`));
+  assert.match(partly.text, /fail without an outage: \/stock \(503\)/);
+  assert.match(partly.text, /Nothing was tested/);
+  writeFileSync(join(cwd, "main.mjs"), 'await fetch(process.env.UPSTREAM);');
+  const ended = await run([], env);
+  assert.equal(ended.code, 2, ended.text);
+  assert.match(ended.text, new RegExp(`exited \\(code 1\\)[^]*could not reach 127\\.0\\.0\\.1:${port}[^]*fetch failed`));
+}));
+test("prints its version", () => withApp(async run => {
+  assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);
 }));
 test("refuses an unknown fault or number", () => withApp(async run => {
   for (const [args, text] of [[["--faults", "dwon"], /Unknown fault: dwon/], [["--outage", "long"], /--outage needs a number/], [["--parallel", "0"], /--parallel needs a number/]]) {

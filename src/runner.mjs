@@ -43,6 +43,11 @@ const healthy = r => r.status !== undefined && r.status < 500;
 const level = status => status === 429 ? 0 : Math.floor(status / 100);
 /** Healthy, and no worse than without an outage: a page must not turn into an error or a redirect to the login. */
 const asBefore = (probe, r) => healthy(r) && level(r.status) <= Math.max(level(probe.status), level(probe.later ?? probe.status), 2);
+/** Services that the app could not reach even once, although nothing was broken. */
+const unreachable = events => {
+  const reached = new Set(events.filter(e => e.type === "reached").map(e => e.service));
+  return Object.entries(Object.fromEntries(events.filter(e => e.type === "unreachable" && !reached.has(e.service)).map(e => [e.service, e.code]))).map(([service, code]) => ({ service, code }));
+};
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function startApp(config) {
@@ -80,10 +85,15 @@ async function startApp(config) {
     rmSync(dir, { recursive: true, force: true });
   };
   const deadline = Date.now() + config.bootMs;
+  const failed = async what => {
+    const missing = unreachable(app.events()).map(m => `The app could not reach ${m.service} (${m.code}). Is it running?\n`).join(""), log = app.log();
+    await app.stop();
+    throw new Error(`${what}\n${missing}${log ? `\nLast output of the app:\n${log}` : "The app printed nothing."}`);
+  };
   for (;;) {
-    if (app.exited) { const log = app.log(); await app.stop(); throw new Error(`The app exited before listening on port ${config.port}.\n${log}`); }
+    if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port. Start command: ${config.start}`);
     if (await new Promise(r => { const s = net.connect(config.port, "127.0.0.1", () => { s.destroy(); r(true); }); s.on("error", () => r(false)); })) break;
-    if (Date.now() > deadline) { const log = app.log(), tail = app.events().slice(-8).map(e => `${e.type} ${e.key} ${e.mode ?? ""}`).join("; "); await app.stop(); throw new Error(`The app did not listen on port ${config.port} within ${config.bootMs}ms.\n${log}\nLast connections: ${tail}`); }
+    if (Date.now() > deadline) await failed(`The app did not serve HTTP within ${config.bootMs / 1000} seconds. Start command: ${config.start}`);
     await sleep(100);
   }
   await sleep(300);
@@ -198,7 +208,7 @@ export async function discover(config, delayMs = 0) {
     for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 

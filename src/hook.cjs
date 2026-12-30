@@ -62,7 +62,11 @@ function install() {
     const b = { key, reset() { bridges.delete(b); client.destroyed || client.resetAndDestroy(); upstream.destroy(); } };
     bridges.add(b);
     const close = () => b.reset();
-    upstream.on("error", close); client.on("error", close); client.on("close", () => { bridges.delete(b); upstream.destroy(); });
+    // Tells a service that was never there from one that this tool broke. The name differs from "key", which marks a use.
+    let reached = false;
+    upstream.on("connect", () => { reached = true; record({ type: "reached", service: key }); });
+    upstream.on("error", error => { if (!reached) record({ type: "unreachable", service: key, code: error.code }); close(); });
+    client.on("error", close); client.on("close", () => { bridges.delete(b); upstream.destroy(); });
     let delayNext = false;
     const held = async () => { while (modeOf(key) === "hang" && bridges.has(b)) await sleep(50); return bridges.has(b); };
     const pump = (from, to, toUpstream) => {
@@ -118,14 +122,16 @@ function install() {
     ownPort = Number(options.port);
     this.once("listening", () => record({ type: "serve" }));
     this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: ownPort, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
-    return listen.call(this, { ...options, port: appPort }, callback ?? undefined);
+    // The tool asks on 127.0.0.1. An app on "localhost" can be on ::1 only, so give any single address up for it.
+    const single = options.host && !/^(0\.0\.0\.0|::)$/.test(options.host);
+    return listen.call(this, { ...options, port: appPort, ...(single && { host: "127.0.0.1" }) }, callback ?? undefined);
   };
 
   function connect(...args) {
     const [options, callback] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
     const port = Number(options.port), host = options.host || "localhost";
     const local = /^(localhost|127\.|::1$)/.test(host);
-    if (local && ownPort && port === ownPort && port !== appPort && !this[INTERNAL]) return original.call(this, { ...options, port: appPort }, callback);
+    if (local && ownPort && [ownPort, appPort].includes(port) && !this[INTERNAL]) return original.call(this, { ...options, host: "127.0.0.1", port: appPort }, callback);
     if (this[INTERNAL] || options.path || !port || (local && port === appPort)) return original.apply(this, args);
     const key = `${host}:${port}`;
     readControl();

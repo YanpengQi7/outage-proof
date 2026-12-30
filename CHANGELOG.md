@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 (not released yet)
+
+- Test an app that listens only on IPv6, which is what `localhost` can mean on macOS. 0.3.0 waited a minute and then said that the app did not listen.
+- Name a service that the app cannot reach before anything is broken, such as a database that was not started, and the endpoints that fail because of it. 0.3.0 blamed the choice of endpoints.
+- In `fix.md`, ask for the fix that fits the problem. Long waits, damage to other endpoints and no recovery had the text for a crash.
+- Show which endpoints a problem touches, and where the app connects to the service, in the terminal too.
+- Show in a terminal how many outages are done. A run could be silent for a minute.
+- Accept `--path=/orders` as well as `--path /orders`, and add `--version`.
+- Say that Node.js is too old instead of failing halfway.
+
 ## 0.3.0 (2026-12-29)
 
 - Work with Next.js apps that keep their home page in `app/page`. 0.2.2 stopped with `Cannot read properties of undefined (reading 'replace')`.

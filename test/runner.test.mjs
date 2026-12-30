@@ -168,6 +168,11 @@ test("works with a service that uses TLS, and leaves the certificate check on", 
     assert.deepEqual(unknown.report.map.probes.map(p => p.status), [503, 200]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+test("reaches an app that listens on IPv6 only, as localhost can", async () => {
+  const { key, report } = await check(26420, true, ["/price"], { env: { HOST: "::1" }, faults: ["down"], bootMs: 10_000 });
+  assert.deepEqual(report.map.probes.map(p => [p.status, p.dependencies]), [[200, [key]]]);
+  assert.deepEqual(report.map.missing, []);
+});
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });

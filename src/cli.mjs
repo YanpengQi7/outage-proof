@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { brief } from "./brief.mjs";
 import { startCommand } from "./detect.mjs";
 import { copies, FAULTS, inspect, isLocal } from "./runner.mjs";
-import { places, title, when } from "./words.mjs";
+import { opened, places, title, when } from "./words.mjs";
 
 const HELP = `Usage: outage-proof [options] [-- start command]
 
@@ -23,12 +23,19 @@ The copies use the real services in your app's settings. Never point it at produ
   --config <file>    Read options from a JSON file
   --fresh            Ignore the previous report
   --demo             Show it on a small shop that comes with it. Takes about a minute
-  --help`;
-const args = process.argv.slice(2), split = args.indexOf("--"), flags = split < 0 ? args : args.slice(0, split);
+  --version
+  --help
+
+Exit code: 1 for a crash, damage to other endpoints, no recovery or a lost endpoint, 0 for none of
+these, 2 if nothing could be tested. Details are in .outage-proof/fix.md and .outage-proof/report.json.`;
+if (Number(process.versions.node.split(".")[0]) < 22) { console.error(`outage-proof needs Node.js 22 or newer. This is ${process.versions.node}.`); process.exit(2); }
+const args = process.argv.slice(2), split = args.indexOf("--");
+// Both "--path /a" and "--path=/a" are common.
+const flags = (split < 0 ? args : args.slice(0, split)).flatMap(a => { const [, name, value] = /^(--[a-z]+)=(.*)$/s.exec(a) ?? []; return name ? [name, value] : [a]; });
 const cli = { path: [], header: [] };
 for (let i = 0; i < flags.length; i++) {
   const name = flags[i].replace(/^--/, "");
-  if (["help", "fresh", "demo"].includes(name)) cli[name] = true;
+  if (["help", "fresh", "demo", "version"].includes(name)) cli[name] = true;
   else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
   else if (["faults", "config", "outage", "parallel"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
   else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
@@ -39,9 +46,20 @@ for (const name of ["outage", "parallel"]) if (cli[name] && !(Number(cli[name]) 
 // Copies of the app run in their own process groups, so Ctrl+C does not reach them. Ending normally stops them.
 for (const [name, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(name, () => process.exit(128 + number));
 if (cli.help) { console.log(HELP); process.exit(0); }
+if (cli.version) { console.log(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version); process.exit(0); }
 
 const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
 const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
+
+const list = (items, most = 5) => `${items.slice(0, most).join(", ")}${items.length > most ? ` and ${items.length - most} more` : ""}`;
+
+// A run is silent for up to a minute at a time, so a terminal shows that it goes on. Logs and pipes do not get this line.
+const live = process.stdout.isTTY && !process.env.CI, began = Date.now();
+let doing = "";
+const draw = () => { if (live && doing) process.stdout.write(`\r\x1b[2K${dim(`       ${doing}, ${Math.round((Date.now() - began) / 1000)}s`)}`); };
+const clear = () => { if (live && doing) process.stdout.write("\r\x1b[2K"); };
+const say = text => { clear(); console.log(text); draw(); };
+if (live) { setInterval(draw, 1000).unref(); process.on("exit", clear); }
 
 if (cli.demo) await import("../examples/demo/run.mjs");
 else try {
@@ -63,31 +81,46 @@ else try {
     ...(cli.outage && { outageMs: Number(cli.outage) * 1000 }),
     ...(cli.parallel && { parallel: Math.floor(Number(cli.parallel)) }),
   };
-  console.log(`${dim("start")}  ${config.start}`);
+  doing = "starting the app and looking for endpoints";
+  say(`${dim("start")}  ${config.start}`);
   const skipped = new Set();
+  let done = 0, all = 0;
   const report = await inspect(config, event => {
     if (event.type === "map") {
-      const { map, scenarios: total, unused, untested } = event, external = [...new Set([...map.probes.flatMap(p => p.dependencies), ...unused])], remote = external.filter(d => !isLocal(d));
+      clear(); doing = "";
+      const { map, scenarios: total, unused, untested } = event, missing = map.missing.map(m => m.service), external = [...new Set([...map.probes.flatMap(p => p.dependencies), ...unused])], remote = external.filter(d => !isLocal(d));
       const fresh = config.also ? map.probes.filter(p => !config.also.includes(p.path)).length : 0;
-      console.log(`${dim("found")}  ${map.probes.length} endpoints to test${fresh ? `, ${fresh} of them new since the last run` : ""}`);
-      for (const p of map.probes) console.log(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
-      if (unused.length) console.log(`         ${dim(`no endpoint uses ${unused.join(", ")}, but the app connects to it`)}`);
-      if (remote.length) console.log(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
-      if (untested.length) console.log(yellow(`note   not tested: ${untested.join(", ")}. Only endpoints that are not in the list above use it.`));
-      if (event.neverStops && total) console.log(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
-      if (total) console.log(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
-      else if (map.probes.some(p => p.healthy)) console.log(`\n${yellow(untested.length ? "None of these endpoints use an external service, so nothing was broken." : "The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
-      else console.log(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${map.tried.slice(0, 5).map(p => `${p.path} (${p.status ?? p.error})`).join(", ")}${map.tried.length > 5 ? ` and ${map.tried.length - 5} more` : ""}\nTry --path for one that works, and --header if it needs a login.`);
+      say(`${dim("found")}  ${map.probes.length} endpoint${map.probes.length === 1 ? "" : "s"} to test${fresh ? `, ${fresh} of them new since the last run` : ""}`);
+      for (const p of map.probes) say(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
+      if (unused.length) say(`         ${dim(`no endpoint uses ${unused.join(", ")}, but the app connects to it`)}`);
+      if (remote.length) say(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
+      for (const m of map.missing) say(yellow(`note   the app could not reach ${m.service} (${m.code}) before anything was broken. Is it running?`));
+      const failing = map.tried.filter(p => !(p.status < 500) && !map.probes.some(q => q.path === p.path));
+      if (failing.length) say(yellow(`note   not tested, because they fail without an outage: ${list(failing.map(p => `${p.path} (${p.status ?? p.error})`))}`));
+      const other = untested.filter(d => !missing.includes(d));
+      if (other.length) say(yellow(`note   not tested: ${other.join(", ")}. Only endpoints that are not in the list above use it.`));
+      if (event.neverStops && total) say(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));
+      if (total) say(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
+      else if (missing.length) say(`\n${yellow("Nothing was tested.")} Start ${missing.join(" and ")} first, or change the address in the app's settings.`);
+      else if (map.secure && !map.probes.some(p => p.healthy)) say(`\n${yellow("The app serves HTTPS, so nothing was tested.")} Start it with plain HTTP.`);
+      else if (map.probes.some(p => p.healthy)) say(`\n${yellow(untested.length ? "None of these endpoints use an external service, so nothing was broken." : "The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
+      else say(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}\nTry --path for one that works, and --header if it needs a login.`);
+      all = total;
     } else {
       const { dependency, findings, untested } = event.result;
-      if (untested && !skipped.has(dependency)) console.log(`${yellow("skip")}   ${dependency}: not tested, because the new copy of the app did not connect to it`);
+      done++;
+      if (untested && !skipped.has(dependency)) say(`${yellow("skip")}   ${dependency}: not tested, because the new copy of the app did not connect to it`);
       if (untested) skipped.add(dependency);
-      else if (!findings.length) console.log(`${green("ok")}     ${when(event.result)}, the app copes`);
+      else if (!findings.length) say(`${green("ok")}     ${when(event.result)}, the app copes`);
       for (const f of findings) {
-        console.log(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when(f)}, ${title(f)}`);
-        if (f.crash?.origin.length) console.log(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${places(f).join("\n       at ")}`));
+        say(`${f.kind === "stuck_shutdown" ? yellow("stuck ") : f.severity === "medium" ? yellow("slow  ") : red("BROKEN")} ${when(f)}, ${title(f)}`);
+        if (f.crash?.origin.length) say(dim(`       ${f.crash.message.slice(0, 110)}\n       at ${places(f).join("\n       at ")}`));
+        else if (f.kind !== "crash") say(dim(`       ${list(f.paths) || "no endpoint uses it"}${opened(f).length ? `, connects at ${opened(f)[0]}` : ""}`));
       }
     }
+    clear();
+    doing = done < all ? `${done} of ${all} outages done` : "";
+    draw();
   });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, ".gitignore"), "*\n");
@@ -108,4 +141,4 @@ else try {
     console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
   } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
   process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
-} catch (error) { console.error(red(error.message)); process.exitCode = 2; }
+} catch (error) { clear(); doing = ""; console.error(red(error.message)); process.exitCode = 2; }

@@ -84,7 +84,7 @@ const server = http.createServer(async (req, res) => {
     return send(200, "ok");
   }
   return fixed ? send(200, "static") : pool(async () => send(200, "static"));
-}).listen(process.env.PORT);
+}).listen(process.env.PORT, process.env.HOST);
 // Saves its state before it stops. The broken version waits for the answer forever.
 if (process.env.STOP) process.on("SIGTERM", async () => {
   if (process.env.STOP === "never") return;

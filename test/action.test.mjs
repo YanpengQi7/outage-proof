@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { annotations, table } from "../action/result.mjs";
+import { brief } from "../src/brief.mjs";
 
 const here = p => fileURLToPath(new URL(p, import.meta.url));
 const finding = more => ({ kind: "crash", severity: "critical", dependency: "db:5432", fault: "down", paths: ["/a|b"], detail: "", sites: [], ...more });
@@ -21,6 +22,15 @@ test("shows each finding, without error messages that can hold a secret", () => 
   assert.doesNotMatch(text, /secret/);
   assert.match(table(report()), /copes with every outage/);
   assert.match(table({ ...report(), scenarios: [] }), /nothing was tested/);
+});
+test("asks for a fix that fits the problem", () => {
+  const goal = (kind, fault = "hang") => brief(finding({ kind, fault })).split("## Goal\n")[1];
+  assert.match(goal("crash"), /must survive/);
+  assert.match(goal("collateral"), /that do not use this dependency must answer/);
+  assert.match(goal("no_recovery"), /without a restart/);
+  assert.match(goal("long_wait"), /time limit/);
+  assert.match(goal("stuck_shutdown", "stop"), /must stop on SIGTERM/);
+  assert.match(brief(finding({ kind: "long_wait", fault: "hang" })), /^# When db:5432 stops answering, requests wait over 15s\n/);
 });
 test("puts a finding next to the code when its place is known", () => {
   const at = (origin, directory) => annotations(report(finding({ crash: crash(origin) })), directory)[0];
