@@ -11,8 +11,8 @@ Everything here was measured against real servers on 2026-12-30, with Node.js 24
 | The server accepts the connection and says nothing | **still waiting after 120 s** | error after 30 s | error after 10 s | **still waiting after 120 s** | **still waiting after 120 s** | error after 30 s |
 | The server goes silent, then a query | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | error after 70 s |
 | Closing an idle client, server silent | closes at once, but **the process is still running 10 s later** | **still waiting after 120 s** | closes at once, but **the process is still running 10 s later** | **still waiting after 120 s** | closes at once | closes at once |
-| Closing while a query waits, server silent | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | closes after 90 s, but **the process is still running 10 s later** |
-| The server restarts while the client is idle, and nobody listens for `error` | the process crashes: `Error: Connection terminated unexpectedly`, or the process crashes: `error: terminating connection due to unexpected postmaster exit` | works again | works again | works again | the process crashes: `SocketClosedUnexpectedlyError: Socket closed unexpectedly` | works again |
+| Closing while a query waits, server silent | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | **still waiting after 120 s** | closes after 90 to 91 s, but **the process is still running 10 s later** |
+| The server restarts while the client is idle, and nobody listens for `error` | the process crashes: `error: terminating connection due to unexpected postmaster exit` | works again | works again | works again | the process crashes: `SocketClosedUnexpectedlyError: Socket closed unexpectedly` | works again |
 
 "Still waiting after 120 s" is what was measured. It does not say that the client waits forever.
 
@@ -28,7 +28,7 @@ Version 8.23.1, with postgres 18.7.
 | The server goes silent, then a query | **still waiting after 120 s** | `new Pool({ query_timeout: 2000 })` | error after 2.0 s |
 | Closing an idle client, server silent | closes at once, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes at once |
 | Closing while a query waits, server silent | **still waiting after 120 s** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
-| The server restarts while the client is idle | the process crashes: `Error: Connection terminated unexpectedly`, or the process crashes: `error: terminating connection due to unexpected postmaster exit` | [a listener for `error`](#listen-for-errors) | works again |
+| The server restarts while the client is idle | the process crashes: `error: terminating connection due to unexpected postmaster exit` | [a listener for `error`](#listen-for-errors) | works again |
 
 Other settings that sound right, measured the same way:
 
@@ -93,7 +93,10 @@ Other settings that sound right, measured the same way:
 | The server accepts the connection and says nothing | `new Redis({ connectTimeout: 2000 })` | **still waiting after 120 s** |
 | The server goes silent, then a query | `new Redis({ connectTimeout: 2000 })` | **still waiting after 120 s** |
 | The server goes silent, then a query | `new Redis({ maxRetriesPerRequest: 1 })` | **still waiting after 120 s** |
+| The server goes silent, then a query | `new Redis({ socketTimeout: 2000 })` | **still waiting after 120 s** |
 | Closing an idle client, server silent | `new Redis({ commandTimeout: 2000 })` | gives up after 2.0 s, but **the process is still running 10 s later** |
+| Closing an idle client, server silent | `new Redis({ socketTimeout: 2000 })` | gives up after 2.0 s |
+| Closing while a query waits, server silent | `new Redis({ socketTimeout: 2000 })` | gives up after 1.5 s |
 
 ## redis (node-redis): connect() hangs, command never returns, "Socket closed unexpectedly"
 
@@ -121,9 +124,9 @@ Version 8.0.0, with mongo 8.3.18.
 | What happens | By default | Change | Then |
 | --- | --- | --- | --- |
 | Nothing listens on the port | error after 30 s | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` | error after 2.0 s |
-| The server accepts the connection and says nothing | error after 30 s | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` and `await client.connect()` before each query | error after 2.0 s |
+| The server accepts the connection and says nothing | error after 30 s | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` and `await client.connect()` before each query | error after 2.0 to 2.1 s |
 | The server goes silent, then a query | error after 70 s | `{ signal: AbortSignal.timeout(2000) }` as a query option | error after 2.0 s |
-| Closing while a query waits, server silent | closes after 90 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
+| Closing while a query waits, server silent | closes after 90 to 91 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 
 After the first query failed, the server answered again, but the next query on the same client failed at once with `Topology is closed`. An explicit `connect()` made the client work again.
 
@@ -133,7 +136,7 @@ Other settings that sound right, measured the same way:
 | --- | --- | --- |
 | The server accepts the connection and says nothing | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` | error after 2.0 s |
 | The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000 })` | error after 62 s |
-| The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000, connectTimeoutMS: 2000 })` | error after 6.0 to 6.1 s |
+| The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000, connectTimeoutMS: 2000 })` | error after 6.2 to 6.3 s |
 | The server goes silent, then a query | `new MongoClient({ timeoutMS: 2000 })` | error after 70 s |
 | The server goes silent, then a query | `{ maxTimeMS: 2000 }` as a query option | error after 70 s |
 
