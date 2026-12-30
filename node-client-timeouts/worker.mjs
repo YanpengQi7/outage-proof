@@ -7,7 +7,7 @@ if (!bare) spec.listen?.(client);
 const said = word => new Promise(r => process.on("message", function hear(m) { if (m === word) { process.off("message", hear); r(); } }));
 const describe = e => String(e?.code && !String(e.message).includes(e.code) ? `${e.code}: ${e.message}` : e?.message || e?.code || e).slice(0, 200);
 const timed = async work => { const t = performance.now(); try { await work(); return { ms: Math.round(performance.now() - t), ok: true }; } catch (e) { return { ms: Math.round(performance.now() - t), ok: false, error: describe(e.errors?.[0] ?? e) }; } };
-const query = () => spec.query(client, fix.query);
+const query = () => spec.query(client, fix.query, fix.awaitConnect);
 
 if (!["refused", "connect"].includes(kind)) await query();
 const go = said("go"), again = said("again");
@@ -19,8 +19,9 @@ if (kind === "restart") {
 } else if (kind.startsWith("close") || kind === "control") {
   let busy;
   if (kind === "closeBusy") { busy = timed(query); await new Promise(r => setTimeout(r, 500)); }
-  const closed = await timed(() => spec.close(client, fix.close));
+  const closed = await timed(() => Promise.race([spec.close(client), ...(fix.limit ? [new Promise(r => setTimeout(r, fix.limit))] : [])]));
   process.send({ type: "done", ...closed });
+  if (fix.limit) process.exit(0);
   // Nothing of ours keeps the process alive from here on, so it ends as soon as the client lets go.
   process.removeAllListeners("message");
   process.disconnect();

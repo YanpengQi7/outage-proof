@@ -1,6 +1,8 @@
-// The clients, used as their README shows, and the smallest change that ends each wait.
-// `open` gets extra client options, and `query` gets extra options for one query.
+// The clients, used as their README shows.
+// `fix` is the smallest change found that ends each wait, and `tried` holds settings that people suggest for it but that do not.
+// Each has `options` for the client, `query` for one query, or `awaitConnect`. A client can always be closed with a time limit (`limit`).
 const quiet = () => {};
+const LIMIT_CLOSE = { limit: 2000 };
 
 export const SERVERS = {
   postgres: { image: "postgres:18", port: 5432, env: ["POSTGRES_PASSWORD=test"], version: ["postgres", "--version"] },
@@ -11,60 +13,56 @@ export const SERVERS = {
 
 export const CLIENTS = {
   pg: {
-    server: "postgres", title: "pg (node-postgres)",
+    server: "postgres",
     open: async (port, options) => new (await import("pg")).default.Pool({ host: "127.0.0.1", port, user: "postgres", password: "test", ...options }),
     listen: pool => pool.on("error", quiet),
     query: (pool, options) => pool.query({ text: "SELECT 1", ...options }),
     close: pool => pool.end(),
-    fix: { connect: { options: { connectionTimeoutMillis: 2000 } }, query: { options: { query_timeout: 2000 } }, closeBusy: { options: { query_timeout: 2000 } } },
+    fix: { connect: { options: { connectionTimeoutMillis: 2000 } }, query: { options: { query_timeout: 2000 } }, closeIdle: LIMIT_CLOSE, closeBusy: LIMIT_CLOSE },
+    tried: { query: [{ options: { statement_timeout: 2000 } }, { options: { connectionTimeoutMillis: 2000 } }], closeIdle: [{ options: { allowExitOnIdle: true } }] },
   },
   postgres: {
-    server: "postgres", title: "postgres (Postgres.js)",
+    server: "postgres",
     open: async (port, options) => (await import("postgres")).default({ host: "127.0.0.1", port, user: "postgres", password: "test", ...options }),
     query: sql => sql`SELECT 1`,
-    close: (sql, options) => sql.end(options),
-    fix: { connect: { options: { connect_timeout: 2 } }, query: { options: { query_timeout: 2 } }, closeIdle: { close: { timeout: 2 } }, closeBusy: { close: { timeout: 2 } } },
+    close: sql => sql.end(),
+    fix: { connect: { options: { connect_timeout: 2 } }, query: { options: { query_timeout: 2 } }, closeIdle: LIMIT_CLOSE, closeBusy: LIMIT_CLOSE },
+    tried: { query: [{ options: { connection: { statement_timeout: 2000 } } }] },
   },
   mysql2: {
-    server: "mysql", title: "mysql2",
+    server: "mysql",
     // The server's key is accepted without TLS only because this is a test on one machine.
     open: async (port, options) => (await import("mysql2/promise")).default.createPool({ host: "127.0.0.1", port, user: "root", password: "test", allowPublicKeyRetrieval: true, ...options }),
     query: (pool, options) => pool.query({ sql: "SELECT 1", ...options }),
     close: pool => pool.end(),
-    fix: { connect: { options: { connectTimeout: 2000 } }, query: { query: { timeout: 2000 } }, closeBusy: { query: { timeout: 2000 } } },
+    fix: { connect: { options: { connectTimeout: 2000 } }, query: { query: { timeout: 2000 } }, closeIdle: LIMIT_CLOSE, closeBusy: LIMIT_CLOSE },
+    tried: { query: [{ options: { connectTimeout: 2000 } }] },
   },
   ioredis: {
-    server: "redis", title: "ioredis",
+    server: "redis",
     open: async (port, options) => new (await import("ioredis")).Redis({ host: "127.0.0.1", port, ...options }),
     listen: client => client.on("error", quiet),
     query: client => client.get("key"),
     close: client => client.quit(),
-    fix: { refused: { options: { maxRetriesPerRequest: 1 } }, connect: { options: { commandTimeout: 2000 } }, query: { options: { commandTimeout: 2000 } }, closeIdle: { options: { commandTimeout: 2000 } }, closeBusy: { options: { commandTimeout: 2000 } } },
+    fix: { refused: { options: { maxRetriesPerRequest: 1 } }, connect: { options: { commandTimeout: 2000 } }, query: { options: { commandTimeout: 2000 } }, closeIdle: LIMIT_CLOSE, closeBusy: LIMIT_CLOSE },
+    tried: { connect: [{ options: { connectTimeout: 2000 } }], query: [{ options: { connectTimeout: 2000 } }, { options: { maxRetriesPerRequest: 1 } }], closeIdle: [{ options: { commandTimeout: 2000 } }] },
   },
   redis: {
-    server: "redis", title: "redis (node-redis)",
+    server: "redis",
     open: async (port, options) => (await import("redis")).createClient({ url: `redis://127.0.0.1:${port}`, ...options }),
     listen: client => client.on("error", quiet),
-    // The README connects first, and commands wait for that.
-    query: async client => { if (!client.isOpen) await client.connect(); return client.get("key"); },
+    // The README waits for connect() before the first command.
+    query: async (client, _, awaitConnect = true) => { if (!client.isOpen) { const connected = client.connect(); if (awaitConnect) await connected; else connected.catch(quiet); } return client.get("key"); },
     close: client => client.close(),
-    fix: { refused: { options: { socket: { reconnectStrategy: false } } }, connect: { options: { socket: { connectTimeout: 2000, reconnectStrategy: false } } }, query: { options: { commandOptions: { timeout: 2000 } } }, closeBusy: { options: { commandOptions: { timeout: 2000 } } } },
+    fix: { refused: { awaitConnect: false }, connect: { awaitConnect: false }, query: { options: { commandOptions: { timeout: 2000, rejectInFlight: true } } }, closeBusy: LIMIT_CLOSE },
+    tried: { connect: [{ options: { socket: { connectTimeout: 2000 } } }], query: [{ options: { commandOptions: { timeout: 2000 } } }] },
   },
   mongodb: {
-    server: "mongo", title: "mongodb",
+    server: "mongo",
     open: async (port, options) => new (await import("mongodb")).MongoClient(`mongodb://127.0.0.1:${port}`, options),
-    query: client => client.db("test").collection("things").findOne({}),
+    query: (client, options) => client.db("test").collection("things").findOne({}, options),
     close: client => client.close(),
-    fix: { refused: { options: { serverSelectionTimeoutMS: 2000 } }, connect: { options: { serverSelectionTimeoutMS: 2000 } }, query: { options: { socketTimeoutMS: 2000 } }, closeIdle: { options: { socketTimeoutMS: 2000 } }, closeBusy: { options: { socketTimeoutMS: 2000 } } },
+    fix: { refused: { options: { serverSelectionTimeoutMS: 2000 } }, connect: { options: { serverSelectionTimeoutMS: 2000 } }, query: { options: { socketTimeoutMS: 2000, serverSelectionTimeoutMS: 2000 } }, closeBusy: LIMIT_CLOSE },
+    tried: { query: [{ options: { socketTimeoutMS: 2000 } }, { options: { timeoutMS: 2000 } }, { query: { maxTimeMS: 2000 } }] },
   },
-};
-
-/** What is done while the server is away. All but the first two start with a query that works. */
-export const CASES = {
-  refused: "the first query, when nothing listens on the port",
-  connect: "the first query, when the server accepts the connection and then says nothing",
-  query: "a query on an open connection, when the server says nothing",
-  closeIdle: "closing the client while the server says nothing",
-  closeBusy: "closing the client while a query waits for a silent server",
-  restart: "the server is killed and started again while the client is idle",
 };

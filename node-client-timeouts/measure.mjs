@@ -16,7 +16,7 @@ function start(job) {
   const child = fork(fileURLToPath(new URL("./worker.mjs", import.meta.url)), [JSON.stringify(job)], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
   const got = {}, wait = {};
   let stderr = "";
-  child.stderr.on("data", c => { stderr = (stderr + c).slice(-4000); });
+  child.stderr.on("data", c => { stderr = (stderr + c).slice(0, 20_000); });
   child.on("message", m => { got[m.type] = { ...m, at: performance.now() }; wait[m.type]?.(got[m.type]); });
   const next = type => got[type] ? Promise.resolve(got[type]) : new Promise(r => { wait[type] = r; });
   const exit = new Promise(r => child.on("exit", (code, signal) => r({ code, signal, at: performance.now(), stderr })));
@@ -28,7 +28,8 @@ async function ready(workers) {
     if (first?.type !== "ready") throw new Error(`${w.job.client} ${w.job.kind} did not get ready: ${first?.stderr ?? "timeout"}`);
   }));
 }
-const row = (w, more) => ({ client: w.job.client, case: w.job.kind, variant: w.job.variant, ...more });
+const row = (w, more) => ({ client: w.job.client, case: w.job.kind, variant: w.job.variant, ...(w.job.fix && { change: w.job.fix }), ...more });
+const reason = stderr => /^(?:Uncaught )?\w*Error: .*$/m.exec(stderr)?.[0].slice(0, 200) ?? stderr.slice(-300);
 const pick = m => m && { ms: m.ms, ok: m.ok, ...(m.error && { error: m.error }) };
 
 async function untilUp(name) {
@@ -48,10 +49,11 @@ async function untilUp(name) {
 /** Everything that needs a silent server runs in the same frozen period, each in its own process. */
 async function round() {
   const rows = [], workers = [];
-  for (const [client, { server, fix }] of Object.entries(CLIENTS)) for (const kind of ["refused", "connect", "query", "closeIdle", "closeBusy"]) {
+  for (const [client, { server, fix, tried = {} }] of Object.entries(CLIENTS)) for (const kind of ["refused", "connect", "query", "closeIdle", "closeBusy"]) {
     const port = kind === "refused" ? CLOSED_PORT : SERVERS[server].port;
     workers.push(start({ client, kind, port, variant: "default" }));
     if (fix[kind]) workers.push(start({ client, kind, port, variant: "fix", fix: fix[kind] }));
+    for (const change of tried[kind] ?? []) workers.push(start({ client, kind, port, variant: "tried", fix: change }));
   }
   // The same close with a server that answers, to know that the process does end then.
   const controls = Object.entries(CLIENTS).map(([client, { server }]) => start({ client, kind: "control", port: SERVERS[server].port, variant: "default" }));
@@ -62,7 +64,7 @@ async function round() {
     const done = await within(Promise.race([w.next("done"), w.exit.then(() => w.got.done)]), limit);
     const closes = w.job.kind.startsWith("close") || w.job.kind === "control";
     const exit = closes && done ? await within(w.exit, EXIT) : undefined;
-    return row(w, { ...(done ? pick(done) : w.ended() ? { died: (await w.exit).stderr.slice(-600) } : { waitingMs: limit }), ...(closes && done && (exit ? { exitMs: Math.max(0, Math.round(exit.at - done.at)) } : { stillRunningMs: EXIT })), startedAt: Math.round(from) });
+    return row(w, { ...(done ? pick(done) : w.ended() ? { died: reason((await w.exit).stderr) } : { waitingMs: limit }), ...(closes && done && (exit ? { exitMs: Math.max(0, Math.round(exit.at - done.at)) } : { stillRunningMs: EXIT })), startedAt: Math.round(from) });
   };
   rows.push(...await Promise.all(controls.map(w => finish(w, 10_000))));
   for (const name of Object.keys(SERVERS)) docker("pause", box(name));
@@ -90,7 +92,7 @@ async function round() {
   await Promise.all(Object.keys(SERVERS).map(untilUp));
   await sleep(5000);
   rows.push(...await Promise.all(restarts.map(async w => {
-    if (w.ended()) return row(w, { died: (await w.exit).stderr.slice(-600) });
+    if (w.ended()) return row(w, { died: reason((await w.exit).stderr) });
     w.send("again");
     const again = await within(Promise.race([w.next("again"), w.exit.then(() => undefined)]), 15_000);
     w.kill();
