@@ -10,6 +10,28 @@ No code changes, no config, no dependencies.
 
 <sub>A real run of <code>npx outage-proof --demo</code>, with long waits shortened. The full run takes about a minute.</sub>
 
+## An ordinary app, six outages, six problems
+
+[This 20-line Fastify app](examples/postgres-redis/server.mjs) uses `pg` and `ioredis` with their default settings. `outage-proof` broke Postgres and Redis in three ways each, and the app failed every time:
+
+```
+BROKEN When 127.0.0.1:5432 goes down, the whole app crashes
+       read ECONNRESET
+       at server.mjs:6:12
+slow   When 127.0.0.1:5432 stops answering, requests wait over 15s
+       /orders, connects at server.mjs:11:42
+slow   When 127.0.0.1:6379 goes down, requests wait over 15s
+       /visits
+stuck  When 127.0.0.1:5432 stops answering during shutdown, the app doesn't stop
+       /orders, connects at server.mjs:11:42
+slow   When 127.0.0.1:6379 stops answering, requests wait over 15s
+       /visits
+stuck  When 127.0.0.1:6379 stops answering during shutdown, the app doesn't stop
+       /visits
+```
+
+[The fixed app](examples/postgres-redis/fixed.mjs) adds two error listeners and a few time limits, and passes all six. This is output from the [CI job](.github/workflows/ci.yml) that tests both versions against a real Postgres and Redis on every push. The first run took two minutes.
+
 ## What it found in real projects
 
 | Project | Outage | Result | Report |
