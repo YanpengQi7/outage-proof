@@ -111,7 +111,7 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci
       # Also create your tables here.
-      - uses: YanpengQi7/outage-proof@v0.3.0
+      - uses: YanpengQi7/outage-proof@v0.3.1
         with:
           start: node server.js
         env:
