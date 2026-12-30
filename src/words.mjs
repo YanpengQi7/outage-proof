@@ -6,5 +6,5 @@ export const when = (f, name = f.dependency) => `When ${name} ${WORDS[f.fault]}$
 export const title = f => f.worker ? "a server process crashes" : TITLE[f.kind];
 /** The calls that led to a crash, without library code if there is anything else. */
 export const places = f => { const own = f.crash?.origin.filter(l => !l.includes("node_modules")) ?? []; return own.length ? own.slice(0, 1) : f.crash?.origin.slice(0, 2) ?? []; };
-/** Where the app opens its connections to the service. Library code only if there is nothing else. */
-export const opened = f => { const own = f.sites.filter(l => !l.includes("node_modules")); return own.length ? own : f.sites; };
+/** Where the app's own code opens its connections to the service. */
+export const opened = f => f.sites.filter(l => !l.includes("node_modules")).map(l => l.replace(/^Object\.<anonymous> \((.*)\)$/, "$1"));
