@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (not released yet)
+## 0.3.1 (2026-12-30)
 
 - Test an app that listens only on IPv6, which is what `localhost` can mean on macOS. 0.3.0 waited a minute and then said that the app did not listen.
 - Name a service that the app cannot reach before anything is broken, such as a database that was not started, and the endpoints that fail because of it. 0.3.0 blamed the choice of endpoints.
