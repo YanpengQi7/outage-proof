@@ -27,7 +27,8 @@ export const CLIENTS = {
   },
   mysql2: {
     server: "mysql", title: "mysql2",
-    open: async (port, options) => (await import("mysql2/promise")).default.createPool({ host: "127.0.0.1", port, user: "root", password: "test", ...options }),
+    // The server's key is accepted without TLS only because this is a test on one machine.
+    open: async (port, options) => (await import("mysql2/promise")).default.createPool({ host: "127.0.0.1", port, user: "root", password: "test", allowPublicKeyRetrieval: true, ...options }),
     query: (pool, options) => pool.query({ sql: "SELECT 1", ...options }),
     close: pool => pool.end(),
     fix: { connect: { options: { connectTimeout: 2000 } }, query: { query: { timeout: 2000 } }, closeBusy: { query: { timeout: 2000 } } },
