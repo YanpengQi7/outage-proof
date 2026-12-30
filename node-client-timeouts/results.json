@@ -35,17 +35,17 @@
     "client": "pg",
     "case": "control",
     "variant": "default",
-    "ms": 0,
+    "ms": 2,
     "ok": true,
-    "exitMs": 13
+    "exitMs": 6
    },
    {
     "client": "postgres",
     "case": "control",
     "variant": "default",
-    "ms": 6,
+    "ms": 4,
     "ok": true,
-    "exitMs": 8
+    "exitMs": 5
    },
    {
     "client": "mysql2",
@@ -53,37 +53,37 @@
     "variant": "default",
     "ms": 1,
     "ok": true,
-    "exitMs": 14
+    "exitMs": 10
    },
    {
     "client": "ioredis",
     "case": "control",
     "variant": "default",
-    "ms": 3,
+    "ms": 1,
     "ok": true,
-    "exitMs": 16
+    "exitMs": 12
    },
    {
     "client": "redis",
     "case": "control",
     "variant": "default",
-    "ms": 2,
+    "ms": 1,
     "ok": true,
-    "exitMs": 11
+    "exitMs": 10
    },
    {
     "client": "mongodb",
     "case": "control",
     "variant": "default",
-    "ms": 3,
+    "ms": 6,
     "ok": true,
-    "exitMs": 12
+    "exitMs": 6
    },
    {
     "client": "pg",
     "case": "refused",
     "variant": "default",
-    "ms": 24,
+    "ms": 37,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -93,11 +93,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120036,
+     "ms": 120042,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 7,
      "ok": true
     }
    },
@@ -110,11 +110,11 @@
       "connectionTimeoutMillis": 2000
      }
     },
-    "ms": 2010,
+    "ms": 2006,
     "ok": false,
     "error": "Connection terminated due to connection timeout",
     "again": {
-     "ms": 23,
+     "ms": 20,
      "ok": true
     }
    },
@@ -124,11 +124,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120033,
+     "ms": 120034,
      "ok": true
     },
     "again": {
-     "ms": 17,
+     "ms": 7,
      "ok": true
     }
    },
@@ -141,11 +141,11 @@
       "query_timeout": 2000
      }
     },
-    "ms": 2003,
+    "ms": 2002,
     "ok": false,
     "error": "Query read timeout",
     "again": {
-     "ms": 17,
+     "ms": 18,
      "ok": true
     }
    },
@@ -160,11 +160,11 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120040,
+     "ms": 120025,
      "ok": true
     },
     "again": {
-     "ms": 13,
+     "ms": 3,
      "ok": true
     }
    },
@@ -179,11 +179,1061 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120031,
+     "ms": 120027,
+     "ok": true
+    },
+    "again": {
+     "ms": 9,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 12,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 17
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "allowExitOnIdle": true
+     }
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 17
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 2
+   },
+   {
+    "client": "postgres",
+    "case": "refused",
+    "variant": "default",
+    "ms": 7,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30050,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 27,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connect_timeout": 2
+     }
+    },
+    "ms": 2003,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 32,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120012,
+     "ok": true
+    },
+    "again": {
+     "ms": 9,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2
+     }
+    },
+    "ms": 7004,
+    "ok": false,
+    "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connection": {
+       "statement_timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120018,
+     "ok": true
+    },
+    "again": {
+     "ms": 7,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2003,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "mysql2",
+    "case": "refused",
+    "variant": "default",
+    "ms": 40,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "default",
+    "ms": 10021,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "ms": 2019,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 37,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120048,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120046,
+     "ok": true
+    },
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 0,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 17
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "default",
+    "ms": 71950,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "ms": 956,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120046,
+     "ok": true
+    },
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 6,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120044,
+     "ok": true
+    },
+    "again": {
+     "ms": 10,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120038,
+     "ok": true
+    },
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2004,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120059,
      "ok": true
     },
     "again": {
      "ms": 3,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120062,
+     "ok": true
+    },
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Command timed out",
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false
+    },
+    "ms": 5002,
+    "ok": false,
+    "error": "Command timed out after 5000ms waiting to be sent"
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120042,
+     "ok": true
+    },
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false,
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2004,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socket": {
+       "connectTimeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120054,
+     "ok": true
+    },
+    "again": {
+     "ms": 3,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120034,
+     "ok": true
+    },
+    "again": {
+     "ms": 10,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120052,
+     "ok": true
+    },
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 20
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 5
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "default",
+    "ms": 30024,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2024,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30033,
+    "ok": false,
+    "error": "Server selection timed out after 30000 ms",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Topology is closed"
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     },
+     "awaitConnect": true
+    },
+    "ms": 2014,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 28,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2027,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Topology is closed"
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "default",
+    "ms": 70137,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "signalMs": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Timed out during socket read (undefinedms)",
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000
+     }
+    },
+    "ms": 62109,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 25,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000,
+      "connectTimeoutMS": 2000
+     }
+    },
+    "ms": 6135,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 16,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "timeoutMS": 2000
+     }
+    },
+    "ms": 70223,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "query": {
+      "maxTimeMS": 2000
+     }
+    },
+    "ms": 70328,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 19,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 8,
+    "ok": true,
+    "exitMs": 9
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 90491,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2001,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "default",
+    "died": "Error: Connection terminated unexpectedly"
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 8,
+    "ok": true
+   },
+   {
+    "client": "postgres",
+    "case": "restart",
+    "variant": "default",
+    "ms": 7,
+    "ok": true
+   },
+   {
+    "client": "mysql2",
+    "case": "restart",
+    "variant": "default",
+    "ms": 4,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "default",
+    "ms": 1,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 1,
+    "ok": true
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "default",
+    "died": "SocketClosedUnexpectedlyError: Socket closed unexpectedly"
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 1,
+    "ok": true
+   },
+   {
+    "client": "mongodb",
+    "case": "restart",
+    "variant": "default",
+    "ms": 6,
+    "ok": true
+   }
+  ],
+  [
+   {
+    "client": "pg",
+    "case": "control",
+    "variant": "default",
+    "ms": 2,
+    "ok": true,
+    "exitMs": 7
+   },
+   {
+    "client": "postgres",
+    "case": "control",
+    "variant": "default",
+    "ms": 6,
+    "ok": true,
+    "exitMs": 6
+   },
+   {
+    "client": "mysql2",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 8
+   },
+   {
+    "client": "ioredis",
+    "case": "control",
+    "variant": "default",
+    "ms": 2,
+    "ok": true,
+    "exitMs": 9
+   },
+   {
+    "client": "redis",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 9
+   },
+   {
+    "client": "mongodb",
+    "case": "control",
+    "variant": "default",
+    "ms": 3,
+    "ok": true,
+    "exitMs": 8
+   },
+   {
+    "client": "pg",
+    "case": "refused",
+    "variant": "default",
+    "ms": 29,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120004,
+     "ok": true
+    },
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "ms": 2037,
+    "ok": false,
+    "error": "Connection terminated due to connection timeout",
+    "again": {
+     "ms": 18,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120022,
+     "ok": true
+    },
+    "again": {
+     "ms": 2,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Query read timeout",
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "statement_timeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120025,
+     "ok": true
+    },
+    "again": {
+     "ms": 3,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120025,
+     "ok": true
+    },
+    "again": {
+     "ms": 5,
      "ok": true
     }
    },
@@ -202,9 +1252,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2,
+    "ms": 0,
     "ok": true,
-    "exitMs": 30
+    "exitMs": 49
    },
    {
     "client": "pg",
@@ -232,15 +1282,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 2
    },
    {
     "client": "postgres",
     "case": "refused",
     "variant": "default",
-    "ms": 32,
+    "ms": 36,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -248,11 +1298,11 @@
     "client": "postgres",
     "case": "connect",
     "variant": "default",
-    "ms": 30002,
+    "ms": 30053,
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 16,
+     "ms": 24,
      "ok": true
     }
    },
@@ -265,11 +1315,11 @@
       "connect_timeout": 2
      }
     },
-    "ms": 2022,
+    "ms": 2003,
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 18,
+     "ms": 25,
      "ok": true
     }
    },
@@ -279,11 +1329,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120023,
+     "ms": 119990,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 3,
      "ok": true
     }
    },
@@ -300,7 +1350,7 @@
     "ok": false,
     "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
     "again": {
-     "ms": 11,
+     "ms": 18,
      "ok": true
     }
    },
@@ -317,11 +1367,11 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120028,
+     "ms": 120014,
      "ok": true
     },
     "again": {
-     "ms": 3,
+     "ms": 5,
      "ok": true
     }
    },
@@ -338,9 +1388,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": true,
-    "exitMs": 4
+    "exitMs": 3
    },
    {
     "client": "postgres",
@@ -355,15 +1405,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2002,
+    "ms": 2003,
     "ok": true,
-    "exitMs": 4
+    "exitMs": 3
    },
    {
     "client": "mysql2",
     "case": "refused",
     "variant": "default",
-    "ms": 12,
+    "ms": 47,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -371,11 +1421,11 @@
     "client": "mysql2",
     "case": "connect",
     "variant": "default",
-    "ms": 10007,
+    "ms": 10042,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 35,
+     "ms": 32,
      "ok": true
     }
    },
@@ -388,11 +1438,11 @@
       "connectTimeout": 2000
      }
     },
-    "ms": 2027,
+    "ms": 2014,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 26,
+     "ms": 34,
      "ok": true
     }
    },
@@ -402,11 +1452,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120058,
+     "ms": 120035,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 1,
      "ok": true
     }
    },
@@ -419,7 +1469,7 @@
       "timeout": 2000
      }
     },
-    "ms": 2000,
+    "ms": 2011,
     "ok": false,
     "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
     "again": {
@@ -438,7 +1488,7 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120060,
+     "ms": 120048,
      "ok": true
     },
     "again": {
@@ -463,7 +1513,7 @@
     },
     "ms": 0,
     "ok": true,
-    "exitMs": 21
+    "exitMs": 8
    },
    {
     "client": "mysql2",
@@ -480,13 +1530,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 4
+    "exitMs": 3
    },
    {
     "client": "ioredis",
     "case": "refused",
     "variant": "default",
-    "ms": 71766,
+    "ms": 72221,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -499,7 +1549,7 @@
       "maxRetriesPerRequest": 1
      }
     },
-    "ms": 796,
+    "ms": 983,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -509,11 +1559,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120079,
+     "ms": 120032,
      "ok": true
     },
     "again": {
-     "ms": 3,
+     "ms": 7,
      "ok": true
     }
    },
@@ -530,7 +1580,7 @@
     "ok": false,
     "error": "Command timed out",
     "again": {
-     "ms": 6,
+     "ms": 9,
      "ok": true
     }
    },
@@ -545,7 +1595,7 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120079,
+     "ms": 120062,
      "ok": true
     },
     "again": {
@@ -559,11 +1609,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120083,
+     "ms": 120060,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 0,
      "ok": true
     }
    },
@@ -576,11 +1626,11 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2003,
+    "ms": 2000,
     "ok": false,
     "error": "Command timed out",
     "again": {
-     "ms": 4,
+     "ms": 0,
      "ok": true
     }
    },
@@ -595,11 +1645,11 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120071,
+     "ms": 120042,
      "ok": true
     },
     "again": {
-     "ms": 0,
+     "ms": 1,
      "ok": true
     }
    },
@@ -614,11 +1664,11 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120065,
+     "ms": 120041,
      "ok": true
     },
     "again": {
-     "ms": 3,
+     "ms": 0,
      "ok": true
     }
    },
@@ -635,9 +1685,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2009,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 5
+    "exitMs": 3
    },
    {
     "client": "ioredis",
@@ -648,7 +1698,7 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2000,
+    "ms": 2016,
     "ok": false,
     "error": "Command timed out",
     "stillRunningMs": 10000
@@ -666,9 +1716,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 4
+    "exitMs": 3
    },
    {
     "client": "redis",
@@ -683,7 +1733,7 @@
     "change": {
      "awaitConnect": false
     },
-    "ms": 5006,
+    "ms": 5012,
     "ok": false,
     "error": "Command timed out after 5000ms waiting to be sent"
    },
@@ -693,11 +1743,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120083,
+     "ms": 120054,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 9,
      "ok": true
     }
    },
@@ -714,11 +1764,11 @@
       }
      }
     },
-    "ms": 2007,
+    "ms": 2003,
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 4,
+     "ms": 13,
      "ok": true
     }
    },
@@ -735,7 +1785,7 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120076,
+     "ms": 120054,
      "ok": true
     },
     "again": {
@@ -749,11 +1799,11 @@
     "variant": "default",
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120064,
+     "ms": 120023,
      "ok": true
     },
     "again": {
-     "ms": 0,
+     "ms": 8,
      "ok": true
     }
    },
@@ -769,11 +1819,11 @@
       }
      }
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 10,
+     "ms": 0,
      "ok": true
     }
    },
@@ -790,11 +1840,11 @@
     },
     "waitingMs": 120000,
     "afterwards": {
-     "ms": 120074,
+     "ms": 120061,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 7,
      "ok": true
     }
    },
@@ -802,9 +1852,9 @@
     "client": "redis",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 7,
+    "ms": 1,
     "ok": true,
-    "exitMs": 24
+    "exitMs": 31
    },
    {
     "client": "redis",
@@ -821,13 +1871,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 6
+    "exitMs": 4
    },
    {
     "client": "mongodb",
     "case": "refused",
     "variant": "default",
-    "ms": 30027,
+    "ms": 30037,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -840,7 +1890,7 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2031,
+    "ms": 2036,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -848,11 +1898,11 @@
     "client": "mongodb",
     "case": "connect",
     "variant": "default",
-    "ms": 30035,
+    "ms": 30046,
     "ok": false,
     "error": "Server selection timed out after 30000 ms",
     "again": {
-     "ms": 1,
+     "ms": 9,
      "ok": false,
      "error": "Topology is closed"
     }
@@ -867,11 +1917,11 @@
      },
      "awaitConnect": true
     },
-    "ms": 2022,
+    "ms": 2038,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 31,
+     "ms": 29,
      "ok": true
     }
    },
@@ -884,11 +1934,11 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2031,
+    "ms": 2018,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 7,
+     "ms": 4,
      "ok": false,
      "error": "Topology is closed"
     }
@@ -897,11 +1947,11 @@
     "client": "mongodb",
     "case": "query",
     "variant": "default",
-    "ms": 70137,
+    "ms": 70275,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 11,
+     "ms": 19,
      "ok": true
     }
    },
@@ -914,11 +1964,11 @@
       "signalMs": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": false,
     "error": "Timed out during socket read (undefinedms)",
     "again": {
-     "ms": 31,
+     "ms": 11,
      "ok": true
     }
    },
@@ -931,11 +1981,11 @@
       "socketTimeoutMS": 2000
      }
     },
-    "ms": 62291,
+    "ms": 62045,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 10,
+     "ms": 14,
      "ok": true
     }
    },
@@ -949,11 +1999,11 @@
       "connectTimeoutMS": 2000
      }
     },
-    "ms": 6163,
+    "ms": 6019,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 9,
+     "ms": 15,
      "ok": true
     }
    },
@@ -966,11 +2016,11 @@
       "timeoutMS": 2000
      }
     },
-    "ms": 70152,
+    "ms": 70259,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 28,
+     "ms": 11,
      "ok": true
     }
    },
@@ -983,11 +2033,11 @@
       "maxTimeMS": 2000
      }
     },
-    "ms": 70344,
+    "ms": 70055,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 17,
+     "ms": 12,
      "ok": true
     }
    },
@@ -995,15 +2045,15 @@
     "client": "mongodb",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 11,
+    "ms": 9,
     "ok": true,
-    "exitMs": 16
+    "exitMs": 12
    },
    {
     "client": "mongodb",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 90058,
+    "ms": 90359,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -1014,49 +2064,49 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2000,
     "ok": true,
-    "exitMs": 5
+    "exitMs": 3
    },
    {
     "client": "pg",
     "case": "restart",
     "variant": "default",
-    "died": "Error: Connection terminated unexpectedly"
+    "died": "error: terminating connection due to unexpected postmaster exit"
    },
    {
     "client": "pg",
     "case": "restart",
     "variant": "fix",
-    "ms": 5,
+    "ms": 4,
     "ok": true
    },
    {
     "client": "postgres",
     "case": "restart",
     "variant": "default",
-    "ms": 6,
+    "ms": 7,
     "ok": true
    },
    {
     "client": "mysql2",
     "case": "restart",
     "variant": "default",
-    "ms": 3,
+    "ms": 10,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "default",
-    "ms": 2,
+    "ms": 1,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "fix",
-    "ms": 2,
+    "ms": 0,
     "ok": true
    },
    {
@@ -1076,7 +2126,1057 @@
     "client": "mongodb",
     "case": "restart",
     "variant": "default",
+    "ms": 5,
+    "ok": true
+   }
+  ],
+  [
+   {
+    "client": "pg",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 6
+   },
+   {
+    "client": "postgres",
+    "case": "control",
+    "variant": "default",
+    "ms": 5,
+    "ok": true,
+    "exitMs": 6
+   },
+   {
+    "client": "mysql2",
+    "case": "control",
+    "variant": "default",
+    "ms": 0,
+    "ok": true,
+    "exitMs": 9
+   },
+   {
+    "client": "ioredis",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 8
+   },
+   {
+    "client": "redis",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 8
+   },
+   {
+    "client": "mongodb",
+    "case": "control",
+    "variant": "default",
     "ms": 8,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "pg",
+    "case": "refused",
+    "variant": "default",
+    "ms": 19,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120015,
+     "ok": true
+    },
+    "again": {
+     "ms": 10,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "ms": 2014,
+    "ok": false,
+    "error": "Connection terminated due to connection timeout",
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120017,
+     "ok": true
+    },
+    "again": {
+     "ms": 6,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Query read timeout",
+    "again": {
+     "ms": 23,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "statement_timeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120029,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120026,
+     "ok": true
+    },
+    "again": {
+     "ms": 11,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 0,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 12
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "allowExitOnIdle": true
+     }
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 10
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 2
+   },
+   {
+    "client": "postgres",
+    "case": "refused",
+    "variant": "default",
+    "ms": 32,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30039,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 29,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connect_timeout": 2
+     }
+    },
+    "ms": 2003,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 31,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120028,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2
+     }
+    },
+    "ms": 7005,
+    "ok": false,
+    "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connection": {
+       "statement_timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120014,
+     "ok": true
+    },
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2001,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "mysql2",
+    "case": "refused",
+    "variant": "default",
+    "ms": 42,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "default",
+    "ms": 10021,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 34,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "ms": 2026,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 29,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120046,
+     "ok": true
+    },
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120040,
+     "ok": true
+    },
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 1,
+    "ok": true,
+    "exitMs": 22
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "default",
+    "ms": 72107,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "ms": 830,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120042,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2000,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 0,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120047,
+     "ok": true
+    },
+    "again": {
+     "ms": 0,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120034,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2000,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 0,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120050,
+     "ok": true
+    },
+    "again": {
+     "ms": 2,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120037,
+     "ok": true
+    },
+    "again": {
+     "ms": 0,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Command timed out",
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false
+    },
+    "ms": 5030,
+    "ok": false,
+    "error": "Command timed out after 5000ms waiting to be sent"
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120066,
+     "ok": true
+    },
+    "again": {
+     "ms": 2,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false,
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2015,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socket": {
+       "connectTimeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120064,
+     "ok": true
+    },
+    "again": {
+     "ms": 10,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120039,
+     "ok": true
+    },
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 2,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 120000,
+    "afterwards": {
+     "ms": 120061,
+     "ok": true
+    },
+    "again": {
+     "ms": 1,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 10
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 120000
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "default",
+    "ms": 30032,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2031,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30061,
+    "ok": false,
+    "error": "Server selection timed out after 30000 ms",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Topology is closed"
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     },
+     "awaitConnect": true
+    },
+    "ms": 2039,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2022,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 9,
+     "ok": false,
+     "error": "Topology is closed"
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "default",
+    "ms": 70134,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "signalMs": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Timed out during socket read (undefinedms)",
+    "again": {
+     "ms": 23,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000
+     }
+    },
+    "ms": 62266,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 15,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000,
+      "connectTimeoutMS": 2000
+     }
+    },
+    "ms": 6066,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 21,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "timeoutMS": 2000
+     }
+    },
+    "ms": 70218,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 19,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "query": {
+      "maxTimeMS": 2000
+     }
+    },
+    "ms": 69937,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 10,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 15,
+    "ok": true,
+    "exitMs": 20
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 90319,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2001,
+    "ok": true,
+    "exitMs": 3
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "default",
+    "died": "Error: Connection terminated unexpectedly"
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 7,
+    "ok": true
+   },
+   {
+    "client": "postgres",
+    "case": "restart",
+    "variant": "default",
+    "ms": 9,
+    "ok": true
+   },
+   {
+    "client": "mysql2",
+    "case": "restart",
+    "variant": "default",
+    "ms": 3,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "default",
+    "ms": 3,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 1,
+    "ok": true
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "default",
+    "died": "SocketClosedUnexpectedlyError: Socket closed unexpectedly"
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 1,
+    "ok": true
+   },
+   {
+    "client": "mongodb",
+    "case": "restart",
+    "variant": "default",
+    "ms": 4,
     "ok": true
    }
   ]
