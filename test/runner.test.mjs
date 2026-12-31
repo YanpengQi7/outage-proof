@@ -93,7 +93,7 @@ test("does not blame a service on every endpoint when the app connects after it 
 });
 test("waits for an app that is not ready when it looks for endpoints", async () => {
   const { report } = await check(26240, false, undefined, { env: { READY_MS: "3000" }, faults: ["down"] });
-  assert.deepEqual(report.map.probes.map(p => [p.path, p.status]), [["/", 200]]);
+  assert.deepEqual(report.map.probes.map(p => [p.path, p.status]), [["/", 200], ["/price", 200], ["/boom", 200], ["/held", 200]]);
 });
 test("tests a service that no endpoint uses", async () => {
   const { key, report } = await check(26250, false, ["/static"], { env: { SUBSCRIBE: "1" }, faults: ["down", "stop"] });

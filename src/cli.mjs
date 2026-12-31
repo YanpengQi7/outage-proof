@@ -55,6 +55,12 @@ if (cli.version) { console.log(JSON.parse(readFileSync(new URL("../package.json"
 const color = (code, text) => (process.env.FORCE_COLOR || process.stdout.isTTY) && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
 const red = t => color(31, t), green = t => color(32, t), yellow = t => color(33, t), dim = t => color(2, t);
 
+const quote = arg => /^[\w./:=,@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+/** This command with another path, ready to paste. The value of a header can be a secret, so it is left out. */
+function commandFor(path) {
+  const kept = flags.flatMap((flag, i) => ["--path", "--header"].includes(flag) || ["--path", "--header"].includes(flags[i - 1]) ? [] : [flag]);
+  return ["npx outage-proof", ...[...kept, ...cli.header.flatMap(h => ["--header", `${h.slice(0, h.indexOf(":"))}: ...`]), "--path", path, ...(split < 0 ? [] : args.slice(split))].map(quote)].join(" ");
+}
 const list = (items, most = 5) => `${items.slice(0, most).join(", ")}${items.length > most ? ` and ${items.length - most} more` : ""}`;
 
 // A run is silent for up to a minute at a time, so a terminal shows that it goes on. Logs and pipes do not get this line.
@@ -115,8 +121,15 @@ try {
       if (total) say(`${dim("test")}   ${total} outage${total === 1 ? "" : "s"}\n`);
       else if (missing.length) say(`\n${yellow("Nothing was tested.")} Start ${missing.join(" and ")} first, or change the address in the app's settings.`);
       else if (map.secure && !map.probes.some(p => p.healthy)) say(`\n${yellow("The app serves HTTPS, so nothing was tested.")} Start it with plain HTTP.`);
-      else if (map.probes.some(p => p.healthy)) say(`\n${yellow(untested.length ? "None of these endpoints use an external service, so nothing was broken." : "The app does not connect to an external service, so there is nothing to break.")}\nTry --path for an endpoint that does, and --header if it needs a login.`);
-      else say(`\n${yellow("No endpoint answered normally, so nothing was tested.")}\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}\nTry --path for one that works, and --header if it needs a login.`);
+      else {
+        const found = map.probes.some(p => p.healthy), guess = found ? undefined : map.tried.find(p => p.path.startsWith("/") && p.path !== "/" && ![404, 405].includes(p.status));
+        say(`\n${yellow(`Nothing was tested: ${!found ? "no endpoint answered normally" : untested.length ? "none of these endpoints uses an external service" : "these endpoints did not make the app connect to an external service"}.`)}${found ? "" : `\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}`}
+Run it with an endpoint that uses a service${guess ? "" : " in place of /your-endpoint"}, and with --header if it needs a login:
+
+  ${commandFor(guess?.path ?? "/your-endpoint")}
+
+For another method than GET, use --path 'POST /orders {"item":1}'.`);
+      }
       all = total;
     } else {
       const { dependency, findings, untested } = event.result;

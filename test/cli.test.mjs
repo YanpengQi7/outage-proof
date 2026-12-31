@@ -36,7 +36,7 @@ test("says that no endpoint answered, and looks for endpoints again next time", 
   const args = ["--faults", "down", "--config", "options.json"];
   const none = await run(args, { NOT_READY: "1" });
   assert.equal(none.code, 2, none.text);
-  assert.match(none.text, /No endpoint answered normally/);
+  assert.match(none.text, /Nothing was tested: no endpoint answered normally[^]*npx outage-proof --faults down --config options.json --path \/about\n/);
   // Version 0.2.1 saved such a run too.
   mkdirSync(join(cwd, ".outage-proof"), { recursive: true });
   writeFileSync(join(cwd, ".outage-proof/report.json"), JSON.stringify({ version: 1, map: { probes: [] }, scenarios: [], findings: [] }));
@@ -64,6 +64,32 @@ http.createServer(async (req, res) => { try { res.end(await (r.routes[req.url] ?
   // Paths given by hand stay the only ones.
   await run(["--fresh", "--faults", "down", "--path", "/api/about"]);
   assert.match((await run(["--faults", "down"])).text, /found {2}1 endpoint to test\n/);
+}));
+test("tests a server without a framework, whose paths are only comparisons", () => withApp(async (run, cwd) => {
+  const app = more => writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+${more}
+http.createServer(async (req, res) => {
+  const { pathname } = new URL(req.url, "http://x");
+  if (req.method !== "GET") process.exit(3);
+  if (pathname === "/orders") { try { return res.end(await (await fetch(process.env.UPSTREAM)).text()); } catch { res.statusCode = 503; return res.end(); } }
+  if (pathname === "/middleware") return res.end("only a comparison");
+  res.statusCode = 404; res.end();
+}).listen(process.env.PORT);`);
+  app("");
+  const { code, text } = await run(["--fresh", "--faults", "down"]);
+  assert.match(text, /found {2}2 endpoints to test\n +\/orders 200 {2}uses 127[^]*\/middleware 200/);
+  assert.equal(code, 0, text);
+  // An app with routes keeps to them.
+  app('const router = { get() {} }; router.get("/orders", () => {});');
+  assert.match((await run(["--fresh", "--faults", "down"])).text, /found {2}1 endpoint to test\n +\/orders 200/);
+}));
+test("ends with a command to paste when it found nothing to test", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), 'import http from "node:http"; http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);');
+  const { code, text } = await run(["--faults=down", "--header", "x-key: it's secret", "--", "KIND='a b' node main.mjs"]);
+  assert.equal(code, 2, text);
+  assert.match(text, /Nothing was tested: these endpoints did not make the app connect/);
+  assert.ok(text.includes(`\n  npx outage-proof --faults down --header 'x-key: ...' --path /your-endpoint -- 'KIND='\\''a b'\\'' node main.mjs'\n`), text);
+  assert.doesNotMatch(text, /secret|copes|No problems/);
 }));
 test("says which service was not running", () => withApp(async (run, cwd) => {
   const port = await freePorts(1), env = { UPSTREAM: `http://127.0.0.1:${port}/`, FIXED: "1" };

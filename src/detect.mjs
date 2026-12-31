@@ -19,12 +19,8 @@ export function startCommand(cwd) {
 /** Whether `npm start` would run another script first, often a build. Every copy would have to repeat it, so none does. */
 export const prestart = cwd => { const { scripts } = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")); return !!(scripts?.start && scripts.prestart); };
 
-/**
- * Paths that look like GET routes in the source, then the same paths behind every prefix
- * that a router is given: first those from the same file. Wrong guesses are dropped once requested.
- */
-export function scanSource(cwd) {
-  const paths = new Set(), perFile = [];
+/** Calls use(source, route) for every source file of the app. */
+function eachFile(cwd, use) {
   let files = 0;
   const visit = (dir, route) => {
     for (const name of readdirSync(dir).sort()) {
@@ -34,24 +30,57 @@ export function scanSource(cwd) {
       if (info.isDirectory()) { if (!SKIP_DIR.test(name)) visit(full, `${route}/${name}`); continue; }
       if (!/\.[cm]?[jt]sx?$/.test(name) || /\.(test|spec|d)\./.test(name) || info.size > 300_000) continue;
       files++;
-      const source = readFileSync(full, "utf8");
-      const all = pattern => [...source.matchAll(pattern)].map(m => m[1]);
-      const own = [...all(/\.(?:get|all|route)\(\s*["'`](\/[^"'`\s$]*)["'`]/g), ...all(/\burl:\s*["'`](\/[^"'`\s$]*)["'`]/g)];
-      const prefixes = [...all(/\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g), ...all(/\.(?:use|route|mount|group|prefix|basePath)\(\s*["'`](\/[^"'`\s$]+)["'`]/g)];
-      for (const path of own) paths.add(path);
-      if (own.length || prefixes.length) perFile.push({ own, prefixes });
-      // Next.js file routes. Both groups are empty for the home page, app/page.
-      const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(`${route}/${name}`);
-      if (next) paths.add((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
+      use(readFileSync(full, "utf8"), `${route}/${name}`);
     }
   };
   visit(cwd, "");
+}
+
+/**
+ * Paths that look like GET routes in the source, then the same paths behind every prefix
+ * that a router is given: first those from the same file. Wrong guesses are dropped once requested.
+ */
+export function scanSource(cwd) {
+  const paths = new Set(), perFile = [];
+  eachFile(cwd, (source, route) => {
+    const all = pattern => [...source.matchAll(pattern)].map(m => m[1]);
+    const own = [...all(/\.(?:get|all|route)\(\s*["'`](\/[^"'`\s$]*)["'`]/g), ...all(/\burl:\s*["'`](\/[^"'`\s$]*)["'`]/g)];
+    const prefixes = [...all(/\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g), ...all(/\.(?:use|route|mount|group|prefix|basePath)\(\s*["'`](\/[^"'`\s$]+)["'`]/g)];
+    for (const path of own) paths.add(path);
+    if (own.length || prefixes.length) perFile.push({ own, prefixes });
+    // Next.js file routes. Both groups are empty for the home page, app/page.
+    const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(route);
+    if (next) paths.add((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
+  });
   const prefixes = [...new Set(perFile.flatMap(f => f.prefixes))], own = [...new Set(perFile.flatMap(f => f.own))];
   const behind = (before, after) => { for (const a of before) for (const b of after) if (a !== b) paths.add(`${a}/${b}`.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1")); };
   for (const f of perFile) behind(f.prefixes, f.own);
   behind(prefixes, own);
   // One router inside another, e.g. /api and /v1. Large apps would give too many of these.
   if (prefixes.length ** 2 * own.length <= 400) for (const a of prefixes) behind(prefixes.filter(b => b !== a).map(b => a + b), own);
+  return [...paths];
+}
+
+/** The path of a request under its usual names, and what is done to it before it is compared, such as .split("?")[0]. */
+const REQUEST_PATH = String.raw`\b(?:url|pathname|path)\b(?:\??\.(?!startsWith)\w+\([^()\n]*\)|\[0\])*`, PATH = String.raw`["'\x60](?:GET )?(\/[^"'\x60\s$]*)["'\x60]`;
+/** Paths that a server without a framework compares with the one of the request, unless it does so for another method than GET. */
+export function scanComparisons(cwd) {
+  const paths = new Set();
+  eachFile(cwd, source => {
+    const add = pattern => {
+      for (const m of source.matchAll(new RegExp(pattern, "g"))) {
+        const statement = source.slice(Math.max(0, m.index - 300), m.index).match(/[^;{}]*$/)[0] + source.slice(m.index, m.index + 300).match(/^[^;{}]*/)[0];
+        // startsWith("/users/") needs something behind it.
+        if (!/\bmethod\s*[!=]==?\s*["'`](?!GET|HEAD)/.test(statement)) paths.add(m[0].includes("startsWith") ? m[1].replace(/(.)\/$/, "$1/1") : m[1]);
+      }
+    };
+    add(String.raw`${REQUEST_PATH}\s*[!=]==?\s*${PATH}`);
+    add(String.raw`${PATH}\s*[!=]==?\s*(?:\w+\.)*${REQUEST_PATH}`);
+    add(String.raw`${REQUEST_PATH}\??\.startsWith\(\s*${PATH}`);
+    if (new RegExp(String.raw`\bswitch\s*\([^\n]*${REQUEST_PATH}`).test(source)) add(String.raw`\bcase\s+${PATH}\s*:`);
+    // An object of handlers, as in handlers[req.url].
+    if (new RegExp(String.raw`\w\[[^\]\n]*${REQUEST_PATH}`).test(source)) add(String.raw`[{,]\s*${PATH}\s*[:(]`);
+  });
   return [...paths];
 }
 
