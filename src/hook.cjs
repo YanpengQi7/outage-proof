@@ -131,15 +131,22 @@ function install() {
     try { fs.linkSync(mine, claim); } catch { /* another server was first, or this one in another process */ }
     return Number(fs.readFileSync(claim, "utf8")) === port;
   }
-  const listen = net.Server.prototype.listen;
+  // The app sees the port that it asked for. Otherwise a search for a free port, such as detect-port, ends at a different one in every copy.
+  const askedPort = new WeakMap(), { address, listen } = net.Server.prototype;
+  net.Server.prototype.address = function () {
+    const real = address.call(this), port = askedPort.get(this);
+    return port && real?.port ? { ...real, port } : real;
+  };
   net.Server.prototype.listen = function (...args) {
     const [options, callback] = net._normalizeArgs(args), asked = Number(options.port), web = isWeb(this);
     // For "localhost", Fastify opens a second server on ::1. It reads the port from the first one, which has moved already.
     const second = main && onLocalhost && /^(127\.|::1$)/.test(options.host);
+    askedPort.delete(this);
     if (!asked || (asked === appPort && (!web || second))) return listen.apply(this, args);
     const chosen = isMain(this, asked);
+    if (!chosen) askedPort.set(this, asked);
     this.once("listening", () => {
-      const port = chosen ? appPort : this.address()?.port;
+      const port = chosen ? appPort : address.call(this)?.port;
       // Workers of a cluster share a port, and write the same.
       try { if (movedTo(asked) !== port) fs.writeFileSync(movedFile(asked), String(port)); } catch { /* run ended */ }
       // Some apps open a port only to see if it is free.

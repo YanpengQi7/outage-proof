@@ -151,6 +151,7 @@ export async function discover(config, delayMs = 0) {
   let readyAfter, background, startup;
   // An app can open several web servers. The first one was taken for the app, but one that asks for PORT is a better choice.
   const unsure = config.web === undefined, mainPort = () => app.events().find(e => e.type === "listen")?.own;
+  const web = () => mainPort() === config.port ? "PORT" : mainPort();
   const mistaken = () => unsure && mainPort() !== config.port && app.opened(true).includes(config.port);
   const again = async () => { await app.stop(); return discover({ ...config, web: "PORT" }, delayMs); };
   const sites = {};
@@ -159,8 +160,8 @@ export async function discover(config, delayMs = 0) {
     const idleFrom = Date.now();
     await sleep(1000);
     if (mistaken()) return await again();
-    // From now on, every copy uses the same server.
-    if (unsure && mainPort()) config = { ...config, web: mainPort() === config.port ? "PORT" : mainPort() };
+    // From now on, every copy uses the same server. A single one needs no port, and may take another at each start.
+    if (unsure && mainPort() && app.opened(true).length > 1) config = { ...config, web: web() };
     background = new Set(keys(connections().filter(e => e.t >= idleFrom)));
     startup = connections();
     const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
@@ -222,7 +223,7 @@ export async function discover(config, delayMs = 0) {
     for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, web: config.web, otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 
@@ -337,7 +338,7 @@ export async function inspect(input, report = () => {}) {
   // A server that reads PORT must open the chosen port too.
   if (config.webPort) Object.assign(config, { web: config.webPort, env: { PORT: String(config.webPort), ...config.env } });
   const map = await discover(config);
-  config.web = map.web;
+  if (map.otherWeb.length) config.web = map.web;
   const usable = map.probes.filter(p => p.healthy), used = new Set(usable.flatMap(p => p.dependencies));
   // The app can also use a service on its own, e.g. a subscriber opened at startup.
   const dependencies = usable.length ? [...new Set([...used, ...map.startup])] : [];

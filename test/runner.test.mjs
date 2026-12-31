@@ -199,6 +199,14 @@ test("does not take the second server that Fastify opens for localhost for anoth
   const { report } = await check(26470, true, ["/"], { start: "exec node ports.mjs", env: { API: "26532", BOTH: "1" }, faults: ["down"], bootMs: 5000 });
   assert.deepEqual([report.map.web, report.map.otherWeb, report.map.probes[0].status], [26532, [], 200]);
 });
+test("tests an app whose port is searched for or random, and does not take its own servers for services", async () => {
+  const options = { start: "exec node ports.mjs", faults: ["down"], bootMs: 5000 };
+  const both = await Promise.all([check(26480, true, ["/"], { ...options, env: { SEARCH: "1", API: "26542", METRICS: "26540" } }), check(26490, true, ["/"], { ...options, env: { RANDOM: "1" } })]);
+  for (const { key, report } of both) {
+    assert.deepEqual([report.map.seen, report.map.probes[0].dependencies], [[key], [key]]);
+    assert.deepEqual([report.scenarios.length, report.untested, report.findings], [1, [], []]);
+  }
+});
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });

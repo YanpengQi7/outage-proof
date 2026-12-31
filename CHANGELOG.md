@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Test an app that finds its port with `detect-port`, or takes a random one. Since 0.4.0 the run ended with "The app did not serve HTTP within 60 seconds".
+- Do not list the app's own second server as a service when the app asks that server for its port.
+
 ## 0.4.1 (2026-12-31)
 
 - Keep what was found when a run stops halfway, for example because the app no longer starts. The outages that were done stay in the terminal and in `fix.md`. Until now only the error was left, and `fix.md` was not written.
