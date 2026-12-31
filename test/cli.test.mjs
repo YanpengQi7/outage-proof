@@ -88,6 +88,23 @@ http.createServer(async (req, res) => { let body = ""; for await (const c of req
   assert.match(text, /POST \/orders \{"item":1\} 200 {2}uses 127/);
   assert.equal(code, 0, text);
 }));
+test("keeps what it found when the app stops starting halfway, but not as a complete run", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), `import { appendFileSync, readFileSync } from "node:fs";
+appendFileSync("starts", "x");
+if (readFileSync("starts", "utf8").length > Number(process.env.MOST ?? 100)) process.exit(7);
+${readFileSync(join(cwd, "main.mjs"), "utf8")}`);
+  const args = faults => ["--fresh", "--parallel", "1", "--path", "/orders", "--faults", faults], count = () => readFileSync(join(cwd, "starts"), "utf8").length;
+  assert.equal((await run(args("down"))).code, 1);
+  const saved = readFileSync(join(cwd, ".outage-proof/report.json"), "utf8"), first = count();
+  rmSync(join(cwd, ".outage-proof/fix.md"));
+  // The outage from before works again, and the app then does not start for the next one.
+  const { code, text } = await run(args("down,hang"), { MOST: String(first * 2) });
+  assert.equal(code, 2, text);
+  assert.match(text, /goes down, the whole app crashes[^]*The run stopped early\. The outage above still counts\./);
+  assert.match(text, /The app exited \(code 7\)/);
+  assert.match(readFileSync(join(cwd, ".outage-proof/fix.md"), "utf8"), /main\.mjs/);
+  assert.equal(readFileSync(join(cwd, ".outage-proof/report.json"), "utf8"), saved);
+}));
 test("prints its version", () => withApp(async run => {
   assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);
 }));

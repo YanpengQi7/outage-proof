@@ -66,10 +66,13 @@ const say = text => { clear(); console.log(text); draw(); };
 if (live) { setInterval(draw, 1000).unref(); process.on("exit", clear); }
 
 if (cli.demo) await import("../examples/demo/run.mjs");
-else try {
+else {
+let out;
+try {
   const file = cli.config ? JSON.parse(readFileSync(cli.config, "utf8")) : {};
   const cwd = resolve(cli.config ? dirname(cli.config) : ".", file.cwd ?? ".");
-  const out = join(cwd, ".outage-proof"), saved = join(out, "report.json");
+  out = join(cwd, ".outage-proof");
+  const saved = join(out, "report.json");
   let before = !cli.fresh && existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : undefined;
   // A run that found nothing to test must not decide what later runs test.
   if (!before?.map.probes.some(p => p.healthy)) before = undefined;
@@ -150,4 +153,16 @@ else try {
     console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
   } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
   process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
-} catch (error) { clear(); doing = ""; console.error(red(error.message)); process.exitCode = 2; }
+} catch (error) {
+  clear(); doing = ""; console.error(red(error.message)); process.exitCode = 2;
+  const { scenarios = [], findings = [] } = error.partial ?? {};
+  if (scenarios.length) console.log(`\nThe run stopped early. ${scenarios.length === 1 ? "The outage" : `The ${scenarios.length} outages`} above still count${scenarios.length === 1 ? "s" : ""}.`);
+  // report.json stays as it is: the next run must not take an outage that is missing here for one that is fixed.
+  if (findings.length) {
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, ".gitignore"), "*\n");
+    writeFileSync(join(out, "fix.md"), findings.map(brief).join("\n---\n\n"));
+    console.log(`What it found is in .outage-proof/fix.md.`);
+  }
+}
+}

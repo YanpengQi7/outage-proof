@@ -347,7 +347,12 @@ export async function inspect(input, report = () => {}) {
   // Some connections are made once and not by every copy, e.g. a check for updates.
   const gone = new Set();
   // Each worker runs its own copy of the app on its own port.
-  const worker = async (_, index) => { for (let job = jobs.shift(); job; job = jobs.shift()) await runJob({ ...config, port: config.port + index }, job); };
+  let failure;
+  const worker = async (_, index) => {
+    try { for (let job = jobs.shift(); job; job = jobs.shift()) await runJob({ ...config, port: config.port + index }, job); }
+    // The other workers finish the outage they are at, and start no more.
+    catch (error) { failure ??= error; jobs.length = 0; }
+  };
   const runJob = async (config, { dependency, fault }) => {
     const result = gone.has(dependency) ? { dependency, fault, findings: [], untested: true } : await runState(config, dependency, fault, false);
     if (result.untested && !used.has(dependency)) gone.add(dependency);
@@ -378,5 +383,7 @@ export async function inspect(input, report = () => {}) {
   };
   await Promise.all(Array.from({ length: config.parallel }, worker));
   scenarios.sort((a, b) => a.dependency.localeCompare(b.dependency) || a.fault.localeCompare(b.fault));
-  return { version: 1, map, scenarios, untested: untested.map(({ dependency, fault }) => ({ dependency, fault })), findings: scenarios.flatMap(s => s.findings) };
+  const result = { version: 1, map, scenarios, untested: untested.map(({ dependency, fault }) => ({ dependency, fault })), findings: scenarios.flatMap(s => s.findings) };
+  if (failure) throw Object.assign(failure, { partial: result });
+  return result;
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep what was found when a run stops halfway, for example because the app no longer starts. The outages that were done stay in the terminal and in `fix.md`. Until now only the error was left, and `fix.md` was not written.
+
 ## 0.4.0 (2026-12-31)
 
 - Work with apps that open more than one port, such as a second server for metrics or an API and a website in two processes. The copies took the ports from each other, so a run ended with `EADDRINUSE`, or reported problems that the app does not have.
