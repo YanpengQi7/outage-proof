@@ -1,6 +1,9 @@
 "use strict";
 // Records Express and Fastify routes as the app registers them, including nested routers and prefixes.
+// A route for POST, PUT or PATCH, but not GET, is recorded as "POST /orders", which is only ever suggested.
 const Module = require("node:module");
+
+const WRITES = ["POST", "PUT", "PATCH"];
 
 module.exports = function watchRoutes() {
   const tree = new WeakMap(), roots = new Set(), patched = new WeakSet(), full = new Set();
@@ -17,14 +20,18 @@ module.exports = function watchRoutes() {
     if (typeof proto?.on !== "function" || patched.has(proto)) return;
     patched.add(proto);
     const { on } = proto;
-    proto.on = function (method, path) { if (typeof path === "string" && [method].flat().includes("GET")) full.add(path); return on.apply(this, arguments); };
+    proto.on = function (method, path) {
+      const methods = [method].flat();
+      if (typeof path === "string") for (const at of methods.includes("GET") ? [path] : methods.filter(m => WRITES.includes(m)).map(m => `${m} ${path}`)) full.add(at);
+      return on.apply(this, arguments);
+    };
   }
   function patch(Router) {
     const proto = typeof Router?.use === "function" ? Router : Router?.prototype;
     if (!proto?.route || patched.has(proto)) return;
     patched.add(proto);
     const { use, route } = proto;
-    proto.route = function (path) { if (typeof path === "string") node(this).routes.push(path); return route.apply(this, arguments); };
+    proto.route = function (path) { const made = route.apply(this, arguments); if (typeof path === "string") node(this).routes.push([path, made]); return made; };
     proto.use = function (path, ...handlers) {
       const at = typeof path === "string" ? path : "";
       for (const h of [path, ...handlers].flat(9)) if (typeof h === "function") node(this).mounts.push([at, h]);
@@ -37,7 +44,12 @@ module.exports = function watchRoutes() {
     for (const root of roots) for (const [, h] of tree.get(root).mounts) { const r = inner(h); if (r) children.add(r); }
     const walk = (router, prefix, depth) => {
       const { routes, mounts } = tree.get(router);
-      for (const path of routes) found.add(`${prefix}/${path}`.replace(/\/{2,}/g, "/"));
+      for (const [path, route] of routes) {
+        const whole = `${prefix}/${path}`.replace(/\/{2,}/g, "/"), { methods = {} } = route;
+        found.add(whole);
+        // A route for every method is requested with GET.
+        if (!methods.get && !methods._all) for (const m of WRITES) if (methods[m.toLowerCase()]) found.add(`${m} ${whole}`);
+      }
       if (depth < 6) for (const [at, h] of mounts) { const r = inner(h); if (r) walk(r, prefix + at, depth + 1); }
     };
     for (const root of roots) if (!children.has(root)) walk(root, "", 0);

@@ -79,9 +79,27 @@ http.createServer(async (req, res) => {
   const { code, text } = await run(["--fresh", "--faults", "down"]);
   assert.match(text, /found {2}2 endpoints to test\n +\/orders 200 {2}uses 127[^]*\/middleware 200/);
   assert.equal(code, 0, text);
-  // An app with routes keeps to them.
+  // In an app with routes, only comparisons that use a service count.
   app('const router = { get() {} }; router.get("/orders", () => {});');
   assert.match((await run(["--fresh", "--faults", "down"])).text, /found {2}1 endpoint to test\n +\/orders 200/);
+  app('const router = { get() {} }; router.get("/middleware", () => {});');
+  assert.match((await run(["--fresh", "--faults", "down"])).text, /found {2}2 endpoints to test\n +\/middleware 200 [^]*\/orders 200 {2}uses 127/);
+}));
+test("suggests a POST request with its real path, but does not send it", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), `import http from "node:http"; import { appendFileSync } from "node:fs";
+http.createServer(async (req, res) => {
+  appendFileSync("methods", req.method + " ");
+  if (req.url === "/health") return res.end("ok");
+  if (req.method === "POST" && req.url === "/orders") { await fetch(process.env.UPSTREAM).catch(() => {}); return res.end("ordered"); }
+  res.statusCode = 404; res.end();
+}).listen(process.env.PORT);`);
+  const { code, text } = await run(["--faults", "down"]);
+  assert.equal(code, 2, text);
+  assert.ok(text.includes(`\n  npx outage-proof --faults down --path 'POST /orders {"item":1}'\n`), text);
+  assert.match(readFileSync(join(cwd, "methods"), "utf8"), /^(GET )+$/);
+  const pasted = await run(["--faults", "down", "--path", 'POST /orders {"item":1}']);
+  assert.match(pasted.text, /POST \/orders \{"item":1\} 200 {2}uses 127/);
+  assert.equal(pasted.code, 0, pasted.text);
 }));
 test("ends with a command to paste when it found nothing to test", () => withApp(async (run, cwd) => {
   writeFileSync(join(cwd, "main.mjs"), 'import http from "node:http"; http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);');

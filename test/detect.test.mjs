@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidates, scanComparisons, scanSource, startCommand } from "../src/detect.mjs";
+import { candidates, examples, scanComparisons, scanSource, scanWrites, startCommand, writeCandidates } from "../src/detect.mjs";
 
 /** Paths found in an app made of these files. */
 function scan(files, find = scanSource) {
@@ -51,14 +51,51 @@ test("finds the paths that a server without a framework compares with the reques
     'if (url === "https://example.com/a") b(); const url = "/a"; const files = { "/a": 1 }; switch (kind) { case "/a": b(); }',
   ]) assert.deepEqual(found(source), [], source);
 });
+test("finds compared paths in regular expressions, lists and names", () => {
+  const found = source => scan({ "server.js": source }, scanComparisons);
+  for (const [source, ...paths] of [
+    ['if (/^\\/users\\/(\\d+)$/.test(req.url)) a(); const m = url.pathname.match(/^\\/items\\/([^/]+)\\/?$/); if (/^\\/(b|c)$/.exec(pathname)) b();', "/b", "/c", "/items/1", "/users/1"],
+    ['const USER = /^\\/users\\/(?<id>[a-f0-9]{4})$/i; const ITEM = /^\\/items/; const m = USER.exec(req.url); if (pathname.match(ITEM)) b();', "/items", "/users/1111"],
+    ['if (["/a", "/b"].includes(req.url)) a(); const LIST = ["/c"], other = ["/no"]; if (LIST.includes(pathname)) b();', "/a", "/b", "/c"],
+    ['const PAGES: Set<string> = new Set([\n  "/a",\n  "/b",\n]); const map = new Map([["/c", () => ["/no"]], ["/d", d]]); if (PAGES.has(pathname)) a(); map.get(pathname)?.();', "/a", "/b", "/c", "/d"],
+    ['const A = "/a"; const PATHS = { b: "/b", c: "/c", d: "/no" }; if (req.url === A || PATHS.b === pathname) a(); switch (pathname) { case PATHS.c: c(); }', "/a", "/b", "/c"],
+    ['const routes = [{ method: "GET", path: "/a", run: a }, { method: "POST", path: "/pay" }, { path: "/pay", method: "DELETE" }]; routes.find(r => r.path === pathname);', "/a"],
+    ['const routes = [{ method: "GET", pattern: /^\\/a\\/(\\w+)$/ }, { method: "POST", pattern: /^\\/pay$/ }]; for (const route of routes) route.pattern.exec(pathname);', "/a/1"],
+  ]) assert.deepEqual(found(source), paths, source);
+  for (const source of [
+    'const A = "/pay"; if (req.method === "POST" && req.url === A) pay(); if (req.method === "POST" && ["/pay"].includes(req.url)) pay(); if (req.method === "PUT" && /^\\/pay$/.test(req.url)) pay();',
+    'const OUT = "/logout"; if (req.url === OUT || /^\\/(delete|reset)\\/(\\d+)$/.test(req.url) || ["/purge"].includes(req.url)) out();',
+    'const FILES = ["/etc/hosts"], A = "/tmp/a"; if (FILES.includes(file) || /^\\/tmp/.test(name) || file === A) b(); if (/\\.css$/.test(req.url)) c();',
+  ]) assert.deepEqual(found(source), [], source);
+});
+test("makes a path only from a regular expression that it understands", () => {
+  for (const [pattern, ...paths] of [
+    [/^\/a(?:\/(\d+))?\/?$/, "/a"], [/^\/v[12]\/(a|b)\.json$/, "/v1/a.json", "/v1/b.json"], [/^\/files\/(.*)$/, "/files/1"], [/^\/[a-z]{2,3}\/x+$/, "/aa/x"],
+    [/^\/(?!api)\w+$/], [/^\/(a)\/\1$/], [/^\/a\b/], [/\/a$/], [/^(GET|POST) \/a$/],
+  ]) assert.deepEqual(examples(String(pattern)), paths, String(pattern));
+});
+test("finds requests with another method, to suggest them", () => {
+  const writes = (files, given) => { let found; scan(files, cwd => { found = scanWrites(cwd); return []; }); return { sure: writeCandidates(found.sure, given), unsure: writeCandidates(found.unsure, given) }; };
+  for (const [files, ...sure] of [
+    [{ "a.js": 'const r = new Router({ prefix: "/v1" }); r.post("/orders/:id", x); r.delete("/orders", x); await api.post("/charge"); axios.post("/charge");' }, "POST /v1/orders/1"],
+    [{ "orders.js": 'export const orders = new Hono(); orders.put("/", x);', "index.js": 'app.route("/api/orders", orders);' }, "PUT /api/orders"],
+    [{ "a.js": 'if (req.method === "POST" && req.url === "/orders") a(); if (req.method === "POST" && req.url === "/logout") b(); if (req.method === "DELETE" && req.url === "/x") c();' }, "POST /orders"],
+    [{ "a.js": 'const routes = { "GET /a": a, "PATCH /b": b }; routes[`${req.method} ${req.url}`]();' }, "PATCH /b"],
+    [{ "app/api/orders/route.ts": "export async function POST() {}", "app/api/items/route.ts": "export async function GET() {}" }, "POST /api/orders"],
+  ]) assert.deepEqual(writes(files).sure, sure, JSON.stringify(files));
+  const nested = { "a.js": 'if (req.method !== "POST") { return no(); } if (req.url === "/orders") { a(); }' };
+  assert.deepEqual(writes(nested), { sure: [], unsure: ["POST /orders"] });
+  assert.deepEqual(writes(nested, ['POST /orders {"item":1}']).unsure, []);
+});
 test("records the full paths that Fastify gives to its router", () => {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-routes-"));
   try {
     mkdirSync(join(cwd, "node_modules/find-my-way"), { recursive: true });
     writeFileSync(join(cwd, "node_modules/find-my-way/index.js"), "module.exports = class Router { on() {} };");
     const routes = JSON.stringify(fileURLToPath(new URL("../src/routes.cjs", import.meta.url)));
-    writeFileSync(join(cwd, "app.cjs"), `const read = require(${routes})(); const Router = require("find-my-way"), r = new Router(); r.on("GET", "/v1/hits", {}, () => {}); r.on(["HEAD", "GET"], "/both", {}, () => {}); r.on("POST", "/v1/new", {}, () => {}); console.log(JSON.stringify(read()));`);
-    assert.deepEqual(JSON.parse(execFileSync(process.execPath, [join(cwd, "app.cjs")], { encoding: "utf8" })), ["/v1/hits", "/both"]);
+    writeFileSync(join(cwd, "app.cjs"), `const read = require(${routes})(); const Router = require("find-my-way"), r = new Router(); r.on("GET", "/v1/hits", {}, () => {}); r.on(["HEAD", "GET"], "/both", {}, () => {}); r.on("POST", "/v1/new", {}, () => {}); r.on(["GET", "POST"], "/both", {}, () => {}); console.log(JSON.stringify(read()));`);
+    // POST alone is only suggested. A route for all methods is one for GET.
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath, [join(cwd, "app.cjs")], { encoding: "utf8" })), ["/v1/hits", "/both", "POST /v1/new"]);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 test("sends someone in the root of a monorepo to one app", () => {
