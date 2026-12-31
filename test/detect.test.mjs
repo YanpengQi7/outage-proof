@@ -87,6 +87,14 @@ test("finds requests with another method, to suggest them", () => {
   assert.deepEqual(writes(nested), { sure: [], unsure: ["POST /orders"] });
   assert.deepEqual(writes(nested, ['POST /orders {"item":1}']).unsure, []);
 });
+test("reads a file with a very long word or gap without a delay", () => {
+  scan({ "a.js": `const image = "${"abcdef0123".repeat(29_000)}"; app.post("/orders", x);`, "b.js": " ".repeat(290_000) }, cwd => {
+    const began = Date.now();
+    assert.deepEqual(scanWrites(cwd).sure, ["POST /orders"]);
+    assert.ok(Date.now() - began < 5000);
+    return [];
+  });
+});
 test("records the full paths that Fastify gives to its router", () => {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-routes-"));
   try {

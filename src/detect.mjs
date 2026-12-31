@@ -180,12 +180,12 @@ export function scanWrites(cwd) {
   eachFile(cwd, (source, route) => files.push([source, route]));
   // The prefix of a router, by the name of its variable.
   for (const [source] of files) {
-    for (const m of source.matchAll(/(\w+)\s*=\s*new \w+\(\s*\{[^{}]*\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g)) mounts.set(m[1], m[2]);
+    for (const m of source.matchAll(/\b(\w+)\s*=\s*new \w+\(\s*\{[^{}]*\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g)) mounts.set(m[1], m[2]);
     for (const m of source.matchAll(/\.(?:use|route)\(\s*["'`](\/[^"'`\s$]+)["'`]\s*,\s*(\w+)\s*\)/g)) mounts.set(m[2], m[1]);
   }
   for (const [source, route] of files) {
     // Clients have the same methods, but are asked for the answer.
-    for (const m of source.matchAll(/(?<!\b(?:await|return)\s+)\b(?!(?:axios|http|client|ky|got)\.)(\w+)\.(post|put|patch)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) writes.add(`${m[2].toUpperCase()} ${`${mounts.get(m[1]) ?? ""}${m[3]}`.replace(/(.)\/$/, "$1")}`);
+    for (const m of source.matchAll(/\b(?=\w)(?<!\b(?:await|return)\s+)(?!(?:axios|http|client|ky|got)\.)(\w+)\.(post|put|patch)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) writes.add(`${m[2].toUpperCase()} ${`${mounts.get(m[1]) ?? ""}${m[3]}`.replace(/(.)\/$/, "$1")}`);
     const other = /\bmethod\s*[!=]==?\s*["'`](POST|PUT|PATCH)\b/.exec(source)?.[1], next = nextRoute(route);
     if (other && next?.startsWith("/api/")) unsure.add(`${other} ${next}`);
     eachComparison(source, (path, code) => { const method = /\bmethods?\s*(?:===?|:)\s*\[?\s*["'`](POST|PUT|PATCH)\b/.exec(code)?.[1]; if (method) writes.add(`${method} ${path}`); else if (other) unsure.add(`${other} ${path}`); });
