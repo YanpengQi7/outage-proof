@@ -80,8 +80,9 @@ try {
   out = join(cwd, ".outage-proof");
   const saved = join(out, "report.json");
   let before = !cli.fresh && existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : undefined;
-  // A run that found nothing to test must not decide what later runs test.
-  if (!before?.map.probes.some(p => p.healthy)) before = undefined;
+  // A run that tested nothing must not decide what later runs test, or make its endpoints look lost after the suggested --path.
+  // Paths that were given by hand stay.
+  if (!before?.map.probes.some(p => p.healthy) || !(before.map.chosen || before.scenarios.length)) before = undefined;
   const headers = Object.fromEntries(cli.header.map(h => [h.slice(0, h.indexOf(":")).trim().toLowerCase(), h.slice(h.indexOf(":") + 1).trim()]));
   const config = {
     parallel: copies(availableParallelism()), ...file, cwd,
@@ -123,8 +124,12 @@ try {
       else if (map.secure && !map.probes.some(p => p.healthy)) say(`\n${yellow("The app serves HTTPS, so nothing was tested.")} Start it with plain HTTP.`);
       else {
         const found = map.probes.some(p => p.healthy), guess = found ? undefined : map.tried.find(p => p.path.startsWith("/") && p.path !== "/" && ![404, 405].includes(p.status));
-        say(`\n${yellow(`Nothing was tested: ${!found ? "no endpoint answered normally" : untested.length ? "none of these endpoints uses an external service" : "these endpoints did not make the app connect to an external service"}.`)}${found ? "" : `\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}`}
-Run it with an endpoint that uses a service${guess ? "" : " in place of /your-endpoint"}, and with --header if it needs a login:
+        say(`\n${yellow(`Nothing was tested: ${!found ? "no endpoint answered normally" : untested.length ? "none of these endpoints uses an external service" : "these endpoints did not make the app connect to an external service"}.`)}${found ? "" : `\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}`}`);
+        if (map.writes && !guess) say(`The app seems to accept ${list(map.writes, 3)}. Such a request can change data, so it is only sent if you ask for it,
+and then many times. Use a test database, and a body that the endpoint accepts:
+
+  ${commandFor(`${map.writes[0]} {"item":1}`)}`);
+        else say(`Run it with an endpoint that uses a service${guess ? "" : " in place of /your-endpoint"}, and with --header if it needs a login:
 
   ${commandFor(guess?.path ?? "/your-endpoint")}
 
