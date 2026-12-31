@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,6 +182,21 @@ http.createServer((_, res) => query(process.env.UPSTREAM, () => res.end("ok"))).
   assert.equal(code, 0, text);
   const { sites } = JSON.parse(readFileSync(join(cwd, ".outage-proof/report.json"), "utf8")).map;
   assert.match(Object.values(sites).join(), /^main\.mjs|\(main\.mjs/);
+}));
+test("leaves nothing of the app's own pm2 behind", () => withApp(async (run, cwd) => {
+  mkdirSync(join(cwd, "tmp"));
+  // Like pm2, it goes to the background, and writes the environment of the app to its folder when it is stopped.
+  writeFileSync(join(cwd, "pm2.cjs"), `const fs = require("node:fs"), dir = process.env.PM2_HOME; fs.mkdirSync(dir, { recursive: true });
+process.on("SIGTERM", () => setTimeout(() => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + "/dump.pm2", JSON.stringify(process.env)); fs.rmSync(dir + "/pm2.pid", { force: true }); process.exit(); }, 400));
+setTimeout(() => process.exit(), 60_000); fs.writeFileSync(dir + "/pm2.pid", String(process.pid));`);
+  writeFileSync(join(cwd, "main.mjs"), `import { spawn } from "node:child_process"; import { existsSync } from "node:fs"; import http from "node:http";
+spawn(process.execPath, ["pm2.cjs"], { detached: true, stdio: "ignore", env: { ...process.env, NODE_OPTIONS: "" } }).unref();
+while (!existsSync(process.env.PM2_HOME + "/pm2.pid")) await new Promise(r => setTimeout(r, 20));
+http.createServer((_, res) => http.get(process.env.UPSTREAM, () => res.end("ok")).on("error", () => res.end("ok"))).listen(process.env.PORT);`);
+  const { code, text } = await run(["--faults", "down", "--path", "/"], { TMPDIR: join(cwd, "tmp") });
+  assert.equal(code, 0, text);
+  await new Promise(r => setTimeout(r, 600));
+  assert.deepEqual(readdirSync(join(cwd, "tmp")), []);
 }));
 test("prints its version", () => withApp(async run => {
   assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);

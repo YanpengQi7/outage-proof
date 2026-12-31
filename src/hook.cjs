@@ -24,7 +24,15 @@ function install() {
   const bridges = new Set(), targets = new Map(), waiting = new Map();
   let control = {};
 
-  const readControl = () => { try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch { /* being rewritten */ } };
+  const readControl = () => {
+    const before = control;
+    try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch { return; /* being rewritten */ }
+    for (const b of bridges) {
+      const was = before[b.key] || "pass", now = modeOf(b.key);
+      // Leaving "hang" resets connections, so held requests never reach the real service.
+      if (was !== now && (now === "down" || was === "hang")) b.reset();
+    }
+  };
   const modeOf = key => control[key] || "pass";
   const record = event => { try { fs.appendFileSync(eventFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, ...event })}\n`); } catch { /* run ended */ } };
   if (process.env.OUTAGE_PROOF_TRACE) require("./trace.cjs")(record);
@@ -32,15 +40,7 @@ function install() {
   process.on("exit", code => record({ type: "exit", code }));
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
-  setInterval(() => {
-    const before = control;
-    readControl();
-    for (const b of bridges) {
-      const was = before[b.key] || "pass", now = modeOf(b.key);
-      // Leaving "hang" resets connections, so held requests never reach the real service.
-      if (was !== now && (now === "down" || was === "hang")) b.reset();
-    }
-  }, 50).unref();
+  setInterval(readControl, 50).unref();
   readControl();
 
   // Half-open, so a hung service does not answer the app's goodbye either.
@@ -58,6 +58,8 @@ function install() {
   proxy.listen({ port: 0, host: "127.0.0.1", exclusive: true }); proxy.unref();
 
   async function bridge(client, { key, host, port }) {
+    // This connection was let in just before the outage began.
+    if (modeOf(key) === "down") return void client.resetAndDestroy();
     const upstream = new net.Socket();
     upstream[INTERNAL] = true;
     const b = { key, reset() { bridges.delete(b); client.destroyed || client.resetAndDestroy(); upstream.destroy(); } };

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-31)
 
 - Find more paths that the app only compares with the one of the request: in regular expressions such as `/^\/users\/(\d+)$/`, in lists, `Set`s and `Map`s, in constants, and in a list of routes such as `{ method: "GET", path: "/orders" }`. The name must be defined in the same file.
 - Look at compared paths also in an app that has routes, for example an endpoint that a middleware answers. There, only those that use a service are added.
@@ -14,6 +14,7 @@
 - Find the endpoints of an Express app that is mounted in another one, such as Bull Board, routes that are given as a list, and the page that `/` redirects to. Leave out images and styles.
 - Name the endpoints that need a login or that hit the app's rate limit. They were left out without a word.
 - Give each copy of the app its own pm2. With `pm2 start` as the start script, a run ended with "The app did not serve HTTP within 60 seconds".
+- Break a connection that the app opens at the moment when an outage begins, and those that were open then. If one opened within these 50 milliseconds, the others stayed intact, and the app seemed to cope.
 - When there is no `start` script, name the `dev` script to use. When the app opens its port and then exits, show what it printed.
 - In `fix.md`, link to the measured time limits of the usual database clients. Do not show a library's own source file as the app's.
 
