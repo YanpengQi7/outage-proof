@@ -16,7 +16,7 @@ export const SERVERS = {
     env: ["KAFKA_NODE_ID=1", "KAFKA_PROCESS_ROLES=broker,controller", "KAFKA_CONTROLLER_QUORUM_VOTERS=1@127.0.0.1:9093", "KAFKA_LISTENERS=PLAINTEXT://127.0.0.1:9092,CONTROLLER://127.0.0.1:9093", "KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:9092", "KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER", "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1", "KAFKA_SOCKET_LISTEN_BACKLOG_SIZE=1000"],
   },
 };
-const QUEUE = "node-client-timeouts";
+const QUEUE = "node-client-timeouts", rabbitUrl = (port, heartbeat) => `amqp://127.0.0.1:${port}${heartbeat ? `?heartbeat=${heartbeat}` : ""}`;
 async function sendToKafka(client, options) {
   if (!client.connected) { await client.producer.connect(); client.connected = true; }
   await client.producer.send({ topic: QUEUE, messages: [{ value: "x" }], ...options });
@@ -80,7 +80,7 @@ export const CLIENTS = {
   // For the queues, a query is one message, and it ends when the server confirms that message.
   amqplib: {
     server: "rabbitmq", kind: "queue",
-    open: async (port, options, { heartbeat, confirm = true } = {}) => ({ confirm, url: `amqp://127.0.0.1:${port}${heartbeat ? `?heartbeat=${heartbeat}` : ""}`, options }),
+    open: async (port, options, { heartbeat, confirm = true } = {}) => ({ confirm, url: rabbitUrl(port, heartbeat), options }),
     listen: client => { client.listens = true; },
     query: async client => {
       const { confirm } = client;
@@ -102,7 +102,7 @@ export const CLIENTS = {
   "amqp-connection-manager": {
     server: "rabbitmq", kind: "queue",
     open: async (port, options) => {
-      const connection = (await import("amqp-connection-manager")).default.connect([`amqp://127.0.0.1:${port}`], options);
+      const connection = (await import("amqp-connection-manager")).default.connect([rabbitUrl(port)], options);
       return { connection, channel: connection.createChannel({ setup: channel => channel.assertQueue(QUEUE) }) };
     },
     listen: ({ channel }) => channel.on("error", quiet),
@@ -126,5 +126,90 @@ export const CLIENTS = {
     close: ({ producer }) => producer.disconnect(),
     fix: { refused: { options: { kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } } }, connect: { options: { kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } } }, query: { options: { "delivery.timeout.ms": 2000 } } },
     tried: { refused: [{ options: { kafkaJS: { retry: { retries: 0 } } } }], connect: [{ options: { kafkaJS: { requestTimeout: 2000 } } }, { options: { kafkaJS: { authenticationTimeout: 1000 } } }, { options: { kafkaJS: { retry: { retries: 0 } } } }], query: [{ options: { kafkaJS: { requestTimeout: 2000 } } }, { options: { kafkaJS: { timeout: 2000 } } }, { options: { kafkaJS: { retry: { retries: 0 } } } }], closeBusy: [LIMIT_CLOSE] },
+  },
+  // A consumer has `start` instead of a query. It calls `got` with each message, and `lost` when the client tells the app that something is wrong.
+  "amqplib consumer": {
+    server: "rabbitmq", kind: "consumer", package: "amqplib",
+    open: async (port, options, { heartbeat } = {}, events) => ({ ...events, url: rabbitUrl(port, heartbeat), options }),
+    listen: client => { client.listens = true; },
+    start: async client => {
+      client.connection = await (await import("amqplib")).default.connect(client.url, client.options);
+      if (client.listens) client.connection.on("error", client.lost);
+      client.connection.on("close", error => client.lost(error ?? new Error("the connection closed")));
+      const channel = await client.connection.createChannel();
+      if (client.listens) channel.on("error", client.lost);
+      await channel.assertQueue(client.queue);
+      await channel.consume(client.queue, message => { if (!message) return client.lost(new Error("the server cancelled the consumer")); client.got(String(message.content)); channel.ack(message); });
+    },
+    close: client => client.connection.close(),
+    fix: { connect: { options: { timeout: 2000 } }, silent: { heartbeat: 1 }, closeIdle: LIMIT_CLOSE },
+    tried: { silent: [{ options: { timeout: 2000 } }, { options: { keepAlive: true, keepAliveDelay: 1000 } }] },
+  },
+  "amqp-connection-manager consumer": {
+    server: "rabbitmq", kind: "consumer", package: "amqp-connection-manager",
+    open: async (port, options, { event } = {}, events) => {
+      const connection = (await import("amqp-connection-manager")).default.connect([rabbitUrl(port)], options);
+      connection.on("disconnect", ({ err }) => events.lost(err));
+      return { ...events, connection, event };
+    },
+    start: async client => {
+      const { connection, queue, got, event } = client;
+      // The client keeps trying by itself, so after a failed start the same channel is still good.
+      if (client.channel) return client.channel.waitForConnect();
+      const channel = client.channel = connection.createChannel({ setup: async channel => { await channel.assertQueue(queue); await channel.consume(queue, message => { if (message) { got(String(message.content)); channel.ack(message); } }); } });
+      await Promise.race([channel.waitForConnect(), ...(event ? [new Promise((_, reject) => connection.once(event, ({ err }) => reject(err)))] : [])]);
+    },
+    close: ({ connection }) => connection.close(),
+    fix: { refused: { event: "connectFailed" }, connect: { event: "connectFailed", options: { connectionOptions: { timeout: 2000 } } }, silent: { options: { heartbeatIntervalInSeconds: 1 } }, closeIdle: LIMIT_CLOSE },
+    tried: { connect: [{ event: "connectFailed" }] },
+  },
+  "kafkajs consumer": {
+    server: "kafka", kind: "consumer", package: "kafkajs",
+    open: async (port, options, { event = "CRASH" } = {}, events) => {
+      const consumer = new (await import("kafkajs")).default.Kafka({ clientId: "test", brokers: [`127.0.0.1:${port}`], logLevel: 0, ...options }).consumer({ groupId: events.queue });
+      consumer.on(consumer.events[event], ({ payload }) => events.lost(payload.error ?? new Error(`${event}: ${payload.apiName}`)));
+      return { ...events, consumer };
+    },
+    start: async ({ consumer, queue, got }) => {
+      await consumer.connect();
+      await consumer.subscribe({ topic: queue, fromBeginning: true });
+      await consumer.run({ eachMessage: async ({ message }) => got(String(message.value)) });
+    },
+    close: ({ consumer }) => consumer.disconnect(),
+    fix: { refused: { options: { retry: { retries: 0 } } }, connect: { options: { requestTimeout: 2000, retry: { retries: 0 } } }, silent: { event: "REQUEST_TIMEOUT", options: { requestTimeout: 2000 } }, closeIdle: LIMIT_CLOSE },
+    tried: { silent: [{ event: "REQUEST_TIMEOUT" }, { options: { requestTimeout: 2000 } }, { options: { retry: { retries: 0 } } }] },
+  },
+  "@confluentinc/kafka-javascript consumer": {
+    server: "kafka", kind: "consumer", package: "@confluentinc/kafka-javascript",
+    // This client has no events. The only sign of a lost server is an error in its log, which `logger` passes on.
+    open: async (port, { kafkaJS, ...options }, { logger } = {}, events) => {
+      const log = { debug: quiet, info: quiet, warn: quiet, error: message => events.lost(new Error(message)), setLogLevel: quiet, namespace: () => log };
+      return { ...events, consumer: new (await import("@confluentinc/kafka-javascript")).default.KafkaJS.Kafka({ kafkaJS: { brokers: [`127.0.0.1:${port}`], ...(logger ? { logger: log } : { logLevel: 0 }), ...kafkaJS }, ...options }).consumer({ kafkaJS: { groupId: events.queue, fromBeginning: true } }) };
+    },
+    start: async ({ consumer, queue, got }) => {
+      await consumer.connect();
+      await consumer.subscribe({ topic: queue });
+      await consumer.run({ eachMessage: async ({ message }) => got(String(message.value)) });
+    },
+    close: ({ consumer }) => consumer.disconnect(),
+    fix: { refused: { options: { kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } } }, connect: { options: { kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } } }, silent: { logger: true, options: { kafkaJS: { requestTimeout: 2000 } } }, closeIdle: { ...LIMIT_CLOSE, kill: true } },
+    tried: { silent: [{ options: { kafkaJS: { requestTimeout: 2000 } } }, { logger: true }], closeIdle: [LIMIT_CLOSE] },
+  },
+};
+
+/** Sends one message with a client of its own, to see if a consumer receives it. */
+export const SEND = {
+  rabbitmq: async (port, queue, text) => {
+    const connection = await (await import("amqplib")).default.connect(rabbitUrl(port)), channel = await connection.createConfirmChannel();
+    await channel.assertQueue(queue);
+    channel.sendToQueue(queue, Buffer.from(text));
+    await channel.waitForConfirms();
+    await connection.close();
+  },
+  kafka: async (port, topic, text) => {
+    const producer = new (await import("kafkajs")).default.Kafka({ clientId: "sender", brokers: [`127.0.0.1:${port}`], logLevel: 0 }).producer();
+    await producer.connect();
+    await producer.send({ topic, messages: [{ value: text }] });
+    await producer.disconnect();
   },
 };

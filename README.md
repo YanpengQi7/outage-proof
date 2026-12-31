@@ -43,7 +43,7 @@ Both crashes were reproduced without this tool before being reported. They came 
 
 ## What the clients do by default
 
-A silent database is worse than a dead one. [This page](node-client-timeouts/README.md) shows what `pg`, `postgres`, `mysql2`, `ioredis`, `redis` and `mongodb` do when their server hangs, measured against real servers: with default settings, a query on five of the six was still waiting after four minutes. It does the same for the message queue clients `amqplib`, `amqp-connection-manager`, `kafkajs` and `@confluentinc/kafka-javascript`, where a message took from about 14 seconds to more than four minutes to fail. It also shows the setting that ends each wait, and settings that sound right but do not.
+A silent database is worse than a dead one. [This page](node-client-timeouts/README.md) shows what `pg`, `postgres`, `mysql2`, `ioredis`, `redis` and `mongodb` do when their server hangs, measured against real servers: with default settings, a query on five of the six was still waiting after four minutes. It does the same for the message queue clients `amqplib`, `amqp-connection-manager`, `kafkajs` and `@confluentinc/kafka-javascript`, where a message took from about 14 seconds to more than four minutes to fail. A consumer that lost its server can look like one with an empty queue, and the page shows which clients say so, and which ones receive messages again. It also shows the setting that ends each wait, and settings that sound right but do not.
 
 ## Try it
 
