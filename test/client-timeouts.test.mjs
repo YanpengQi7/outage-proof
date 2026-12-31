@@ -36,5 +36,11 @@ test("the page is not written if a change leaves the app without a working clien
     row.again.fresh = { ms: 1, ok: false, error: "still broken" };
     writeFileSync(join(dir, "results.json"), JSON.stringify(results));
     assert.throws(print, /kafkajs: the fix for "connect" did not work/);
+    // A setting that reports a lost server to a consumer whose server answers is no fix either.
+    const quiet = results.rounds[0].find(r => r.client === "kafkajs consumer" && r.case === "healthy" && r.variant === "fix");
+    delete quiet.waitingMs;
+    Object.assign(quiet, { ms: 5000, ok: false, error: "REQUEST_TIMEOUT: Fetch" });
+    writeFileSync(join(dir, "results.json"), JSON.stringify(results));
+    assert.throws(print, /kafkajs consumer: the fix for "silent" reports a lost server while the server answers/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
