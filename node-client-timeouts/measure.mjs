@@ -6,7 +6,7 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { CLIENTS, SERVERS } from "./clients.mjs";
 
-const LIMIT = Number(process.env.LIMIT ?? 120) * 1000, ROUNDS = Number(process.env.ROUNDS ?? 3), EXIT = 10_000, CLOSED_PORT = 1;
+const LIMIT = Number(process.env.LIMIT ?? 240) * 1000, ROUNDS = Number(process.env.ROUNDS ?? 3), EXIT = 10_000, AGAIN = 30_000, CLOSED_PORT = 1;
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms)), box = name => `node-client-timeouts-${name}`;
 const within = (promise, ms) => Promise.race([promise, sleep(ms)]);
@@ -24,14 +24,14 @@ function start(job) {
 }
 async function ready(workers) {
   await Promise.all(workers.map(async w => {
-    const first = await Promise.race([w.next("ready"), w.exit, sleep(30_000)]);
+    const first = await Promise.race([w.next("ready"), w.exit, sleep(60_000)]);
     if (first?.type !== "ready") throw new Error(`${w.job.client} ${w.job.kind} did not get ready: ${first?.stderr ?? "timeout"}`);
   }));
 }
 const row = (w, more) => ({ client: w.job.client, case: w.job.kind, variant: w.job.variant, ...(w.job.fix && { change: w.job.fix }), ...more });
 // The errors of a Postgres server are called "error", in lower case.
 const reason = stderr => /^(?:Uncaught )?\w*error: .*$/im.exec(stderr)?.[0].slice(0, 200) ?? `unknown: ${stderr.slice(-300)}`;
-const pick = m => m && { ms: m.ms, ok: m.ok, ...(m.error && { error: m.error }) };
+const pick = m => m && { ms: m.ms, ok: m.ok, ...(m.error && { error: m.error }), ...(m.fresh && { fresh: pick(m.fresh) }) };
 
 async function untilUp(name) {
   const { port } = SERVERS[name], client = Object.keys(CLIENTS).find(c => CLIENTS[c].server === name);
@@ -78,7 +78,7 @@ async function round() {
     if (measured[i].waitingMs) measured[i].afterwards = pick(w.got.done) ?? "still waiting";
     if (!w.got.done) return;
     w.send("again");
-    measured[i].again = pick(await within(w.next("again"), 15_000)) ?? "still waiting";
+    measured[i].again = pick(await within(w.next("again"), AGAIN)) ?? "still waiting";
   }));
   for (const w of workers) w.kill();
   rows.push(...measured);
@@ -95,9 +95,9 @@ async function round() {
   rows.push(...await Promise.all(restarts.map(async w => {
     if (w.ended()) return row(w, { died: reason((await w.exit).stderr) });
     w.send("again");
-    const again = await within(Promise.race([w.next("again"), w.exit.then(() => undefined)]), 15_000);
+    const again = await within(Promise.race([w.next("again"), w.exit.then(() => undefined)]), AGAIN);
     w.kill();
-    return row(w, again ? pick(again) : { waitingMs: 15_000 });
+    return row(w, again ? pick(again) : { waitingMs: AGAIN });
   })));
   return rows.map(({ startedAt, ...r }) => r);
 }

@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "scripts": { "measure": "node measure.mjs", "page": "node page.mjs" },
-  "dependencies": { "ioredis": "latest", "mongodb": "latest", "mysql2": "latest", "pg": "latest", "postgres": "latest", "redis": "latest" }
+  "dependencies": { "@confluentinc/kafka-javascript": "latest", "amqp-connection-manager": "latest", "amqplib": "latest", "ioredis": "latest", "kafkajs": "latest", "mongodb": "latest", "mysql2": "latest", "pg": "latest", "postgres": "latest", "redis": "latest" }
 }

@@ -24,3 +24,17 @@ test("the page leaves out a setting that was not measured yet", () => {
     assert.doesNotMatch(page, /\| {2}\|$/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+test("the page is not written if a change leaves the app without a working client", () => {
+  const dir = mkdtempSync(join(tmpdir(), "outage-proof-page-"));
+  try {
+    for (const name of ["page.mjs", "clients.mjs", "results.json"]) cpSync(here(`../node-client-timeouts/${name}`), join(dir, name));
+    const results = JSON.parse(readFileSync(join(dir, "results.json"), "utf8")), print = () => execFileSync(process.execPath, [join(dir, "page.mjs"), "--print"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    // kafkajs does not recover after a failed first connection. The page says so, because a new client does work.
+    const row = results.rounds[0].find(r => r.client === "kafkajs" && r.case === "connect" && r.variant === "fix");
+    assert.equal(row.again.ok, false);
+    assert.match(print(), /After a failed first connection, .*`Broker not connected`\. A new client worked\./);
+    row.again.fresh = { ms: 1, ok: false, error: "still broken" };
+    writeFileSync(join(dir, "results.json"), JSON.stringify(results));
+    assert.throws(print, /kafkajs: the fix for "connect" did not work/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

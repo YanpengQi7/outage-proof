@@ -7,7 +7,7 @@ on:
     inputs:
       limit:
         description: Seconds to wait for a client before calling it "still waiting"
-        default: "120"
+        default: "240"
       rounds:
         description: How often to measure everything
         default: "3"
@@ -26,9 +26,11 @@ jobs:
         with:
           node-version: 24
       - run: npm install --ignore-scripts --no-audit --no-fund
+      # This client is native, and its install script fetches the binary. The other packages do not get to run theirs.
+      - run: npm rebuild @confluentinc/kafka-javascript
       - run: node measure.mjs
         env:
-          LIMIT: ${{ inputs.limit || '120' }}
+          LIMIT: ${{ inputs.limit || '240' }}
           ROUNDS: ${{ inputs.rounds || '3' }}
       - uses: actions/upload-artifact@v7
         with:

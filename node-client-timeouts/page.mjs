@@ -14,8 +14,17 @@ const TEXT = {
   ioredis: { title: "ioredis: command hangs, quit() waits, \"max retries per request\"", make: "new Redis" },
   redis: { title: "redis (node-redis): connect() hangs, command never returns, \"Socket closed unexpectedly\"", make: "createClient" },
   mongodb: { title: "mongodb: slow to fail, \"Topology is closed\"", make: "new MongoClient" },
+  // `before` is an argument in front of the options, and `send` what takes the options of one message.
+  amqplib: { title: "amqplib: connect() hangs, waitForConfirms() waits, \"Channel closed\"", make: "amqplib.connect", before: "url, " },
+  "amqp-connection-manager": { title: "amqp-connection-manager: sendToQueue() never settles, \"channel closed\"", make: "amqp.connect", before: "urls, ", send: "sendToQueue()" },
+  kafkajs: { title: "kafkajs: producer.send() hangs, \"Broker not connected\", \"Request Produce timed out\"", make: "new Kafka", send: "send()" },
+  "@confluentinc/kafka-javascript": { title: "@confluentinc/kafka-javascript: send() hangs, \"Local: Message timed out\", \"broker transport failure\"", make: "new Kafka" },
 };
 const WHEN = { refused: "Nothing listens on the port", connect: "The server accepts the connection and says nothing", query: "The server goes silent, then a query", closeIdle: "Closing an idle client, server silent", closeBusy: "Closing while a query waits, server silent" };
+const QUEUE_WHEN = { ...WHEN, query: "The server goes silent, then a message", closeBusy: "Closing while a message waits, server silent" };
+const isQueue = client => CLIENTS[client].kind === "queue", when = (client, kind) => (isQueue(client) ? QUEUE_WHEN : WHEN)[kind];
+/** Settings that make the client stop waiting for the server's answer. Success then says nothing about the message. */
+const unconfirmed = c => c?.confirm === false || c?.query?.acks === 0;
 
 /** All rounds of one measurement. */
 const rowsOf = (client, kind, variant, change) => rounds.map(r => r.find(x => x.client === client && x.case === kind && x.variant === variant && (!change || JSON.stringify(x.change) === JSON.stringify(change)))).filter(Boolean);
@@ -27,18 +36,21 @@ function result(rows, kind) {
     if (r.waitingMs) return `**still waiting after ${r.waitingMs / 1000} s**`;
     const same = rows.filter(x => x.ms !== undefined), soon = same.every(x => x.ms < SOON);
     if (kind === "restart") return r.ok ? "works again" : `fails: \`${r.error}\``;
-    if (kind.startsWith("close")) return `${r.ok ? "closes" : "gives up"} ${soon ? "at once" : `after ${seconds(same)}`}${r.stillRunningMs ? `, but **the process is still running ${exitMs / 1000} s later**` : ""}`;
+    if (kind.startsWith("close")) return `${r.ok ? "closes" : "gives up"} ${soon ? "at once" : `after ${seconds(same)}`}${r.stillRunningMs ? `, but **the process is still running ${exitMs / 1000} s later**` : r.exitMs > SOON ? `, and the process ends ${seconds(rows.map(x => ({ ms: x.exitMs })))} later` : ""}`;
+    if (r.ok && unconfirmed(r.change)) return "**reports success at once**, though the server has not answered";
     return `${r.ok ? "works" : "error"} ${soon ? "at once" : `after ${seconds(same)}`}`;
   });
   return [...new Set(said)].join(", or ");
 }
 const code = value => inspect(value, { breakLength: Infinity, depth: 5 });
 function change(client, c) {
-  const { options, query, awaitConnect } = c, parts = [];
+  const { options, query, awaitConnect, heartbeat, confirm } = c, { make, before = "", send } = TEXT[client], parts = [];
   if (c.limit) return "[a time limit around the close](#close-with-a-time-limit)";
-  if (options) parts.push(`\`${TEXT[client].make}(${code(options)})\``);
+  if (options) parts.push(`\`${make}(${before}${code(options)})\``);
   if (query?.signalMs) parts.push(`\`{ signal: AbortSignal.timeout(${query.signalMs}) }\` as a query option`);
-  else if (query) parts.push(`\`${code(query)}\` as a query option`);
+  else if (query) parts.push(`\`${code(query)}\` as ${send ? `an option of \`${send}\`` : "a query option"}`);
+  if (heartbeat) parts.push(`\`?heartbeat=${heartbeat}\` in the URL`);
+  if (confirm === false) parts.push("`createChannel()` instead of `createConfirmChannel()`");
   if (awaitConnect === true) parts.push("`await client.connect()` before each query");
   if (awaitConnect === false) parts.push("`connect()` without `await`, with a `catch`");
   return parts.join(" and ");
@@ -49,26 +61,43 @@ for (const [client, { fix }] of Object.entries(CLIENTS)) {
   for (const r of rowsOf(client, "control", "default")) if (!r.ok || r.exitMs === undefined) wrong.push(`${client}: closing did not end the process while the server answered`);
   for (const [kind, c] of Object.entries(fix)) {
     const rows = rowsOf(client, kind, "fix", c);
-    if (rows.length !== rounds.length || rows.some(r => r.ms === undefined || r.ms > 10_000 || r.stillRunningMs || (r.again && !r.again.ok) || r.again === "still waiting")) wrong.push(`${client}: the fix for "${kind}" did not work: ${JSON.stringify(rows)}`);
+    if (rows.length !== rounds.length || rows.some(r => r.ms === undefined || r.ms > 10_000 || r.stillRunningMs || (r.again && !r.again.ok && !r.again.fresh?.ok) || r.again === "still waiting")) wrong.push(`${client}: the fix for "${kind}" did not work: ${JSON.stringify(rows)}`);
   }
 }
 if (wrong.length) { console.error(wrong.join("\n")); process.exit(1); }
 
 const table = (head, rows) => [head, head.map(() => "---"), ...rows].map(r => `| ${r.join(" | ")} |`).join("\n");
-const names = Object.keys(CLIENTS), kinds = Object.keys(WHEN);
-const summary = table(["", ...names.map(n => `\`${n}\` ${clients[n]}`)], [
-  ...kinds.map(k => [WHEN[k], ...names.map(n => result(rowsOf(n, k, "default"), k))]),
+const names = Object.keys(CLIENTS), kinds = Object.keys(WHEN), databases = names.filter(n => !isQueue(n)), queues = names.filter(isQueue);
+const list = all => all.map(n => `\`${n}\``).join(", ").replace(/, ([^,]*)$/, " and $1");
+const summary = names => table(["", ...names.map(n => `\`${n}\` ${clients[n]}`)], [
+  ...kinds.map(k => [when(names[0], k), ...names.map(n => result(rowsOf(n, k, "default"), k))]),
   ["The server restarts while the client is idle, and nobody listens for `error`", ...names.map(n => result(rowsOf(n, "restart", "default"), "restart"))],
 ]);
 
+/** What the tables do not show: a client that stays broken after the server is back, and what a change costs. */
+function queueNotes(n) {
+  const notes = [], broken = rounds.flat().filter(r => r.client === n && (r.case === "restart" ? r.fresh : r.again?.fresh)), by = new Map();
+  for (const r of broken) {
+    const { error, fresh } = r.case === "restart" ? r : r.again;
+    if (!fresh.ok) continue;
+    if (!by.has(error)) by.set(error, new Set());
+    by.get(error).add({ connect: "a failed first connection", query: "a lost connection", restart: "a restart" }[r.case]);
+  }
+  for (const [error, after] of by) notes.push(`After ${[...after].join(" or ")}, the server answered again, but the next message on the same client failed with \`${error}\`. A new client worked. So your app has to make a new one itself.`);
+  if (n === "amqplib") notes.push("With `heartbeat`, the client drops a connection on which it hears nothing for about two intervals. The time runs from when it connected, so the error can come a little earlier or later. 1 second is only for this test: [RabbitMQ](https://www.rabbitmq.com/docs/heartbeats) says that less than 5 seconds is likely to drop healthy connections, and suggests 5 to 20. Without a change, the server suggests 60. To limit the wait for one message, put your own time limit around `waitForConfirms()`.");
+  if (n === "kafkajs") notes.push("With `retries: 0`, a short problem that the client would have got over by itself becomes an error too. With `requestTimeout` alone, each of up to six attempts gets that time.");
+  return notes;
+}
+
 const sections = names.map(n => {
   const { fix, tried = {}, listen } = CLIENTS[n], notes = [];
-  const fixes = Object.entries(fix).map(([k, c]) => [WHEN[k], result(rowsOf(n, k, "default"), k), change(n, c), result(rowsOf(n, k, "fix", c), k)]);
+  const fixes = Object.entries(fix).map(([k, c]) => [when(n, k), result(rowsOf(n, k, "default"), k), change(n, c), result(rowsOf(n, k, "fix", c), k)]);
   if (listen && rowsOf(n, "restart", "default").some(r => r.died)) fixes.push(["The server restarts while the client is idle", result(rowsOf(n, "restart", "default"), "restart"), "[a listener for `error`](#listen-for-errors)", result(rowsOf(n, "restart", "fix"), "restart")]);
   // A setting that was added to clients.mjs after the last measurement is left out until the next one.
-  const others = Object.entries(tried).flatMap(([k, list]) => list.map(c => [c, rowsOf(n, k, "tried", c)]).filter(([, rows]) => rows.length).map(([c, rows]) => [WHEN[k], change(n, c), result(rows, k)]));
+  const others = Object.entries(tried).flatMap(([k, list]) => list.map(c => [c, rowsOf(n, k, "tried", c)]).filter(([, rows]) => rows.length).map(([c, rows]) => [when(n, k), change(n, c), result(rows, k)]));
   const stuck = rowsOf(n, "connect", "default").filter(r => r.again?.ok === false);
-  if (stuck.length) notes.push(`After the first query failed, the server answered again, but the next query on the same client failed at once with \`${stuck[0].again.error}\`. An explicit \`connect()\` made the client work again.`);
+  if (stuck.length && !isQueue(n)) notes.push(`After the first query failed, the server answered again, but the next query on the same client failed at once with \`${stuck[0].again.error}\`. An explicit \`connect()\` made the client work again.`);
+  if (isQueue(n)) notes.push(...queueNotes(n));
   if (n === "postgres" && rowsOf(n, "query", "fix").every(r => r.ms > 4000)) notes.push("The error comes later than `query_timeout`, because the client first asks the server to cancel the query and waits `cancel_timeout` for that, 5 seconds by default.");
   return [`## ${TEXT[n].title}`, `Version ${clients[n]}, with ${servers[CLIENTS[n].server].image.split(":")[0]} ${servers[CLIENTS[n].server].version}.`,
     table(["What happens", "By default", "Change", "Then"], fixes), ...notes,
@@ -76,28 +105,36 @@ const sections = names.map(n => {
 });
 
 const page = `<!-- Written by page.mjs from results.json. Do not edit it by hand. -->
-# Node.js database client timeouts: what happens when the server hangs
+# Node.js database and message queue client timeouts: what happens when the server hangs
 
-Your query never returns, or your app does not shut down. Then the database may not be down but silent: the connection is open, and no answer comes. This page shows what \`pg\`, \`postgres\`, \`mysql2\`, \`ioredis\`, \`redis\` and \`mongodb\` do then with their default settings, and which setting changes it.
+Your query never returns, your message is never confirmed, or your app does not shut down. Then the server may not be down but silent: the connection is open, and no answer comes. This page shows what the database clients ${list(databases)} and the queue clients ${list(queues)} do then with their default settings, and which setting changes it.
 
 Everything here was measured against real servers on ${date}, with Node.js ${node}. Each case ran ${rounds.length === 1 ? "once" : `${rounds.length} times`}, and waited up to ${LIMIT}.
 
-${summary}
+## Databases
+
+${summary(databases)}
+
+## Message queues
+
+Here the query is one message, and it ends when the server confirms that it has the message.
+
+${summary(queues)}
 
 "Still waiting after ${LIMIT}" is what was measured. It does not say that the client waits forever.
 
-The changes below use 2 seconds, to keep the test short. Choose a limit that is longer than your slowest normal query. A client that gives up does not stop the server: a write may still have happened.
+The changes below use 2 seconds, to keep the test short. Choose a limit that is longer than your slowest normal query. A client that gives up does not stop the server: a write may still have happened, and a message may still arrive. Sending it again can then deliver it twice.
 
 ${sections.join("\n\n")}
 
 ## Close with a time limit
 
-The same few lines work for every client here:
+The same few lines work for every client here that needs them:
 
 \`\`\`js
 process.on("SIGTERM", async () => {
   const limit = new Promise(resolve => setTimeout(resolve, 2000));
-  await Promise.race([pool.end(), limit]); // or quit(), close(), sql.end()
+  await Promise.race([pool.end(), limit]); // or quit(), close(), disconnect(), sql.end()
   process.exit(0);
 });
 \`\`\`
@@ -106,7 +143,7 @@ process.on("SIGTERM", async () => {
 
 ## Listen for errors
 
-\`pg\` and \`redis\` report a lost idle connection as an \`error\` event. In Node.js, an \`error\` event that nobody listens for ends the process.
+${list(names.filter(n => rowsOf(n, "restart", "default").some(r => r.died)))} report a lost idle connection as an \`error\` event. In Node.js, an \`error\` event that nobody listens for ends the process.
 
 \`\`\`js
 pool.on("error", error => console.error("postgres:", error.message));
@@ -115,10 +152,11 @@ pool.on("error", error => console.error("postgres:", error.message));
 ## How it was measured
 
 - The servers run in Docker: ${Object.values(servers).map(s => `${s.image.split(":")[0]} ${s.version}`).join(", ")}. \`docker pause\` freezes them. The system still accepts connections and data for a frozen server, but nothing answers.
-- Each case runs in its own process with the client's default settings, plus an \`error\` listener where the client has one. The query is as small as possible, such as \`SELECT 1\`. The client answers one query before the server is frozen, except in the first two rows.
+- Each case runs in its own process with the client's default settings, plus an \`error\` listener where the client has one. The query is as small as possible, such as \`SELECT 1\`, or one message of one byte. RabbitMQ messages go through a confirm channel, and Kafka messages use the default \`acks\`. The client answers one query before the server is frozen, except in the first two rows.
 - As a control, each client is also closed while the server answers. Then the process ends by itself.
-- After the freeze, each client gets another query, to see if it works again.
-- Not measured: TLS, clusters, and networks that lose packets. When packets are lost, the operating system can end the connection after a while, which it does not do for a frozen server.
+- After the freeze, each client gets another query, to see if it works again. If it does not, a new client tries too.
+- Not measured: consumers. They only wait for messages, so a silent server looks like an empty queue to them, and there is no call that could fail. Every other case applies to queues as it does to databases.
+- Also not measured: TLS, clusters, and networks that lose packets. When packets are lost, the operating system can end the connection after a while, which it does not do for a frozen server.
 
 The numbers are in [results.json](results.json), and the code is in [measure.mjs](measure.mjs) and [clients.mjs](clients.mjs). To run it again on Linux with Docker:
 
