@@ -12,8 +12,12 @@ export function startCommand(cwd) {
   if (pkg.scripts?.start) return pkg.scripts.start;
   const entry = ["server.js", "app.js", "index.js", pkg.main].find(f => f && existsSync(join(cwd, f)));
   if (entry) return `node ${JSON.stringify(entry)}`;
+  if (pkg.workspaces || existsSync(join(cwd, "pnpm-workspace.yaml"))) throw new Error("No start script found. This looks like a monorepo: run this in the folder of one app instead.");
   throw new Error("No start script found. Pass the start command: outage-proof -- node server.js");
 }
+
+/** Whether `npm start` would run another script first, often a build. Every copy would have to repeat it, so none does. */
+export const prestart = cwd => { const { scripts } = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")); return !!(scripts?.start && scripts.prestart); };
 
 /**
  * Paths that look like GET routes in the source, then the same paths behind every prefix

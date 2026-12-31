@@ -4,6 +4,10 @@
 
 - Work with apps that open more than one port, such as a second server for metrics or an API and a website in two processes. The copies took the ports from each other, so a run ended with `EADDRINUSE`, or reported problems that the app does not have.
 - Test the server that listens on `$PORT`, even if the app opens another one first. Add `--port <n>` to choose one in an app that does not read `PORT`.
+- Refuse a `--path` without a leading `/` and a `--header` without a name. `--path orders` got status 400 from Node.js, and the run then said that the app does not connect to any service.
+- Say that a `prestart` script is not run. It is often the build, and then the app was not found or was an old one.
+- In the root of a monorepo, say to run it in the folder of one app.
+- Show in `--help` that `--path` accepts a method and a JSON body, such as `'POST /orders {"item":1}'`.
 
 ## 0.3.1 (2026-12-30)
 
