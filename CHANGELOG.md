@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-31)
 
 - Find more paths that the app only compares with the one of the request: in regular expressions such as `/^\/users\/(\d+)$/`, in lists, `Set`s and `Map`s, in constants, and in a list of routes such as `{ method: "GET", path: "/orders" }`. The name must be defined in the same file.
 - Look at compared paths also in an app that has routes, for example an endpoint that a middleware answers. There, only those that use a service are added.
