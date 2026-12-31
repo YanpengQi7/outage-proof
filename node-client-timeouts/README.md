@@ -11,10 +11,10 @@ Everything here was measured against real servers on 2026-12-31, with Node.js 24
 | --- | --- | --- | --- | --- | --- | --- |
 | Nothing listens on the port | error at once | error at once | error at once | error after 73 to 74 s | **still waiting after 240 s** | error after 30 s |
 | The server accepts the connection and says nothing | **still waiting after 240 s** | error after 30 s | error after 10 s | **still waiting after 240 s** | **still waiting after 240 s** | error after 30 s |
-| The server goes silent, then a query | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | error after 69 to 70 s |
+| The server goes silent, then a query | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | error after 70 s |
 | Closing an idle client, server silent | closes at once, but **the process is still running 10 s later** | **still waiting after 240 s** | closes at once, but **the process is still running 10 s later** | **still waiting after 240 s** | closes at once | closes at once |
-| Closing while a query waits, server silent | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | closes after 90 s, but **the process is still running 10 s later** |
-| The server restarts while the client is idle, and nobody listens for `error` | the process crashes: `Error: Connection terminated unexpectedly`, or the process crashes: `error: terminating connection due to unexpected postmaster exit` | works again | works again | works again | the process crashes: `SocketClosedUnexpectedlyError: Socket closed unexpectedly` | works again |
+| Closing while a query waits, server silent | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | **still waiting after 240 s** | closes after 90 to 91 s, but **the process is still running 10 s later** |
+| The server restarts while the client is idle, and nobody listens for `error` | the process crashes: `error: terminating connection due to unexpected postmaster exit`, or the process crashes: `Error: Connection terminated unexpectedly` | works again | works again | works again | the process crashes: `SocketClosedUnexpectedlyError: Socket closed unexpectedly` | works again |
 
 ## Message queues
 
@@ -22,11 +22,11 @@ Here the query is one message, and it ends when the server confirms that it has 
 
 |  | `amqplib` 2.4.5 | `amqp-connection-manager` 5.0.1 | `kafkajs` 2.2.4 | `@confluentinc/kafka-javascript` 1.11.1 |
 | --- | --- | --- | --- | --- |
-| Nothing listens on the port | error at once | **still waiting after 240 s** | error after 7.6 to 11 s | error after 81 to 82 s |
-| The server accepts the connection and says nothing | **still waiting after 240 s** | **still waiting after 240 s** | error after 38 to 42 s | error after 80 to 82 s |
-| The server goes silent, then a message | error after 178 s | error after 14 s | error after 189 to 190 s | **still waiting after 240 s** |
-| Closing an idle client, server silent | closes after 178 to 179 s, but **the process is still running 10 s later** | closes after 14 s, but **the process is still running 10 s later** | closes at once | closes at once |
-| Closing while a message waits, server silent | closes after 178 s, but **the process is still running 10 s later** | closes after 13 to 14 s, but **the process is still running 10 s later** | closes after 30 s, but **the process is still running 10 s later** | closes after 5.0 s |
+| Nothing listens on the port | error at once | **still waiting after 240 s** | error after 7.3 to 7.6 s | error after 81 to 82 s |
+| The server accepts the connection and says nothing | **still waiting after 240 s** | **still waiting after 240 s** | error after 39 to 44 s | error after 81 to 83 s |
+| The server goes silent, then a message | error after 178 s | error after 13 to 14 s | error after 187 to 196 s | **still waiting after 240 s** |
+| Closing an idle client, server silent | closes after 178 s, but **the process is still running 10 s later** | closes after 14 s, but **the process is still running 10 s later** | closes at once | closes at once |
+| Closing while a message waits, server silent | closes after 178 s, but **the process is still running 10 s later** | closes after 13 s, but **the process is still running 10 s later** | closes after 30 s, but **the process is still running 10 s later** | closes after 5.0 s |
 | The server restarts while the client is idle, and nobody listens for `error` | the process crashes: `Error: read ECONNRESET` | works again | works again | works again |
 
 "Still waiting after 240 s" is what was measured. It does not say that the client waits forever.
@@ -39,11 +39,11 @@ Version 8.23.1, with postgres 18.7.
 
 | What happens | By default | Change | Then |
 | --- | --- | --- | --- |
-| The server accepts the connection and says nothing | **still waiting after 240 s** | `new Pool({ connectionTimeoutMillis: 2000 })` | error after 2.0 to 2.1 s |
+| The server accepts the connection and says nothing | **still waiting after 240 s** | `new Pool({ connectionTimeoutMillis: 2000 })` | error after 2.0 s |
 | The server goes silent, then a query | **still waiting after 240 s** | `new Pool({ query_timeout: 2000 })` | error after 2.0 s |
 | Closing an idle client, server silent | closes at once, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes at once |
 | Closing while a query waits, server silent | **still waiting after 240 s** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
-| The server restarts while the client is idle | the process crashes: `Error: Connection terminated unexpectedly`, or the process crashes: `error: terminating connection due to unexpected postmaster exit` | [a listener for `error`](#listen-for-errors) | works again |
+| The server restarts while the client is idle | the process crashes: `error: terminating connection due to unexpected postmaster exit`, or the process crashes: `Error: Connection terminated unexpectedly` | [a listener for `error`](#listen-for-errors) | works again |
 
 Other settings that sound right, measured the same way:
 
@@ -111,7 +111,7 @@ Other settings that sound right, measured the same way:
 | The server goes silent, then a query | `new Redis({ socketTimeout: 2000 })` | **still waiting after 240 s** |
 | Closing an idle client, server silent | `new Redis({ commandTimeout: 2000 })` | gives up after 2.0 s, but **the process is still running 10 s later** |
 | Closing an idle client, server silent | `new Redis({ socketTimeout: 2000 })` | gives up after 2.0 s |
-| Closing while a query waits, server silent | `new Redis({ socketTimeout: 2000 })` | gives up at once |
+| Closing while a query waits, server silent | `new Redis({ socketTimeout: 2000 })` | gives up after 1.5 s |
 
 ## redis (node-redis): connect() hangs, command never returns, "Socket closed unexpectedly"
 
@@ -140,8 +140,8 @@ Version 8.0.0, with mongo 8.3.18.
 | --- | --- | --- | --- |
 | Nothing listens on the port | error after 30 s | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` | error after 2.0 s |
 | The server accepts the connection and says nothing | error after 30 s | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` and `await client.connect()` before each query | error after 2.0 s |
-| The server goes silent, then a query | error after 69 to 70 s | `{ signal: AbortSignal.timeout(2000) }` as a query option | error after 2.0 s |
-| Closing while a query waits, server silent | closes after 90 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
+| The server goes silent, then a query | error after 70 s | `{ signal: AbortSignal.timeout(2000) }` as a query option | error after 2.0 s |
+| Closing while a query waits, server silent | closes after 90 to 91 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 
 After the first query failed, the server answered again, but the next query on the same client failed at once with `Topology is closed`. An explicit `connect()` made the client work again.
 
@@ -151,8 +151,8 @@ Other settings that sound right, measured the same way:
 | --- | --- | --- |
 | The server accepts the connection and says nothing | `new MongoClient({ serverSelectionTimeoutMS: 2000 })` | error after 2.0 s |
 | The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000 })` | error after 62 s |
-| The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000, connectTimeoutMS: 2000 })` | error after 6.1 to 6.4 s |
-| The server goes silent, then a query | `new MongoClient({ timeoutMS: 2000 })` | error after 70 s |
+| The server goes silent, then a query | `new MongoClient({ socketTimeoutMS: 2000, connectTimeoutMS: 2000 })` | error after 6.2 to 6.3 s |
+| The server goes silent, then a query | `new MongoClient({ timeoutMS: 2000 })` | error after 69 to 70 s |
 | The server goes silent, then a query | `{ maxTimeMS: 2000 }` as a query option | error after 70 s |
 
 ## amqplib: connect() hangs, waitForConfirms() waits, "Channel closed"
@@ -161,9 +161,9 @@ Version 2.4.5, with rabbitmq 4.4.2.
 
 | What happens | By default | Change | Then |
 | --- | --- | --- | --- |
-| The server accepts the connection and says nothing | **still waiting after 240 s** | `amqplib.connect(url, { timeout: 2000 })` | error after 2.1 to 2.4 s |
-| The server goes silent, then a message | error after 178 s | `?heartbeat=1` in the URL | error after 2.1 to 2.3 s |
-| Closing an idle client, server silent | closes after 178 to 179 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
+| The server accepts the connection and says nothing | **still waiting after 240 s** | `amqplib.connect(url, { timeout: 2000 })` | error after 2.4 to 2.5 s |
+| The server goes silent, then a message | error after 178 s | `?heartbeat=1` in the URL | error after 1.9 to 2.1 s |
+| Closing an idle client, server silent | closes after 178 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 | Closing while a message waits, server silent | closes after 178 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 | The server restarts while the client is idle | the process crashes: `Error: read ECONNRESET` | [a listener for `error`](#listen-for-errors) | fails: `Channel closed` |
 
@@ -176,10 +176,10 @@ Other settings that sound right, measured the same way:
 | What happens | Setting | Result |
 | --- | --- | --- |
 | The server accepts the connection and says nothing | `?heartbeat=1` in the URL | **still waiting after 240 s** |
-| The server goes silent, then a message | `amqplib.connect(url, { timeout: 2000 })` | error after 178 to 179 s |
+| The server goes silent, then a message | `amqplib.connect(url, { timeout: 2000 })` | error after 178 s |
 | The server goes silent, then a message | `amqplib.connect(url, { keepAlive: true, keepAliveDelay: 1000 })` | error after 178 s |
 | The server goes silent, then a message | `createChannel()` instead of `createConfirmChannel()` | **reports success at once**, though the server has not answered |
-| Closing an idle client, server silent | `?heartbeat=1` in the URL | closes after 1.5 to 2.2 s, but **the process is still running 10 s later** |
+| Closing an idle client, server silent | `?heartbeat=1` in the URL | closes after 1.8 to 2.2 s, but **the process is still running 10 s later** |
 
 ## amqp-connection-manager: sendToQueue() never settles, "channel closed"
 
@@ -189,18 +189,18 @@ Version 5.0.1, with rabbitmq 4.4.2.
 | --- | --- | --- | --- |
 | Nothing listens on the port | **still waiting after 240 s** | `{ timeout: 2000 }` as an option of `sendToQueue()` | error after 2.0 s |
 | The server accepts the connection and says nothing | **still waiting after 240 s** | `{ timeout: 2000 }` as an option of `sendToQueue()` | error after 2.0 s |
-| The server goes silent, then a message | error after 14 s | `{ timeout: 2000 }` as an option of `sendToQueue()` | error after 2.0 s |
+| The server goes silent, then a message | error after 13 to 14 s | `{ timeout: 2000 }` as an option of `sendToQueue()` | error after 2.0 s |
 | Closing an idle client, server silent | closes after 14 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
-| Closing while a message waits, server silent | closes after 13 to 14 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
+| Closing while a message waits, server silent | closes after 13 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 
 Other settings that sound right, measured the same way:
 
 | What happens | Setting | Result |
 | --- | --- | --- |
 | The server accepts the connection and says nothing | `amqp.connect(urls, { connectionOptions: { timeout: 2000 } })` | **still waiting after 240 s** |
-| The server goes silent, then a message | `amqp.connect(urls, { heartbeatIntervalInSeconds: 1 })` | error after 1.5 to 1.8 s |
-| The server goes silent, then a message | `amqp.connect(urls, { connectionOptions: { timeout: 2000 } })` | error after 14 s |
-| Closing an idle client, server silent | `amqp.connect(urls, { heartbeatIntervalInSeconds: 1 })` | closes after 1.8 to 1.9 s, but **the process is still running 10 s later** |
+| The server goes silent, then a message | `amqp.connect(urls, { heartbeatIntervalInSeconds: 1 })` | error after 1.5 to 2.3 s |
+| The server goes silent, then a message | `amqp.connect(urls, { connectionOptions: { timeout: 2000 } })` | error after 13 to 14 s |
+| Closing an idle client, server silent | `amqp.connect(urls, { heartbeatIntervalInSeconds: 1 })` | closes after 1.6 to 1.7 s, but **the process is still running 10 s later** |
 
 ## kafkajs: producer.send() hangs, "Broker not connected", "Request Produce timed out"
 
@@ -208,9 +208,9 @@ Version 2.2.4, with apache/kafka 4.4.0.
 
 | What happens | By default | Change | Then |
 | --- | --- | --- | --- |
-| Nothing listens on the port | error after 7.6 to 11 s | `new Kafka({ retry: { retries: 0 } })` | error at once |
-| The server accepts the connection and says nothing | error after 38 to 42 s | `new Kafka({ requestTimeout: 2000, retry: { retries: 0 } })` | error after 2.1 s |
-| The server goes silent, then a message | error after 189 to 190 s | `new Kafka({ requestTimeout: 2000, retry: { retries: 0 } })` | error after 2.0 to 2.1 s |
+| Nothing listens on the port | error after 7.3 to 7.6 s | `new Kafka({ retry: { retries: 0 } })` | error at once |
+| The server accepts the connection and says nothing | error after 39 to 44 s | `new Kafka({ requestTimeout: 2000, retry: { retries: 0 } })` | error after 2.1 to 2.2 s |
+| The server goes silent, then a message | error after 187 to 196 s | `new Kafka({ requestTimeout: 2000, retry: { retries: 0 } })` | error after 2.1 s |
 | Closing while a message waits, server silent | closes after 30 s, but **the process is still running 10 s later** | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s |
 
 After a failed first connection, the server answered again, but the next message on the same client failed with `Broker not connected`. A new client worked. So your app has to make a new one itself.
@@ -221,13 +221,13 @@ Other settings that sound right, measured the same way:
 
 | What happens | Setting | Result |
 | --- | --- | --- |
-| The server accepts the connection and says nothing | `new Kafka({ connectionTimeout: 2000 })` | error after 36 to 40 s |
-| The server accepts the connection and says nothing | `new Kafka({ requestTimeout: 2000 })` | error after 11 to 12 s |
+| The server accepts the connection and says nothing | `new Kafka({ connectionTimeout: 2000 })` | error after 38 to 41 s |
+| The server accepts the connection and says nothing | `new Kafka({ requestTimeout: 2000 })` | error after 10.0 to 12 s |
 | The server accepts the connection and says nothing | `new Kafka({ retry: { retries: 0 } })` | error after 30 s |
-| The server goes silent, then a message | `new Kafka({ connectionTimeout: 2000 })` | error after 187 to 189 s |
-| The server goes silent, then a message | `new Kafka({ requestTimeout: 2000 })` | error after 18 to 25 s |
+| The server goes silent, then a message | `new Kafka({ connectionTimeout: 2000 })` | error after 189 to 192 s |
+| The server goes silent, then a message | `new Kafka({ requestTimeout: 2000 })` | error after 22 to 26 s |
 | The server goes silent, then a message | `new Kafka({ retry: { retries: 0 } })` | error after 30 s |
-| The server goes silent, then a message | `{ timeout: 2000 }` as an option of `send()` | error after 191 to 193 s |
+| The server goes silent, then a message | `{ timeout: 2000 }` as an option of `send()` | error after 189 to 193 s |
 | The server goes silent, then a message | `{ acks: 0 }` as an option of `send()` | **reports success at once**, though the server has not answered |
 
 ## @confluentinc/kafka-javascript: send() hangs, "Local: Message timed out", "broker transport failure"
@@ -236,9 +236,9 @@ Version 1.11.1, with apache/kafka 4.4.0.
 
 | What happens | By default | Change | Then |
 | --- | --- | --- | --- |
-| Nothing listens on the port | error after 81 to 82 s | `new Kafka({ kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } })` | error after 3.1 s |
-| The server accepts the connection and says nothing | error after 80 to 82 s | `new Kafka({ kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } })` | error after 3.1 s |
-| The server goes silent, then a message | **still waiting after 240 s** | `new Kafka({ 'delivery.timeout.ms': 2000 })` | error after 2.1 to 2.3 s |
+| Nothing listens on the port | error after 81 to 82 s | `new Kafka({ kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } })` | error after 3.0 to 3.1 s |
+| The server accepts the connection and says nothing | error after 81 to 83 s | `new Kafka({ kafkaJS: { authenticationTimeout: 1000, retry: { retries: 0 } } })` | error after 3.1 s |
+| The server goes silent, then a message | **still waiting after 240 s** | `new Kafka({ 'delivery.timeout.ms': 2000 })` | error after 2.3 to 2.9 s |
 
 After a failed first connection, the server answered again, but the next message on the same client failed with `-172: Connect has already been called elsewhere.`. A new client worked. So your app has to make a new one itself.
 
@@ -247,12 +247,12 @@ Other settings that sound right, measured the same way:
 | What happens | Setting | Result |
 | --- | --- | --- |
 | Nothing listens on the port | `new Kafka({ kafkaJS: { retry: { retries: 0 } } })` | error after 12 s |
-| The server accepts the connection and says nothing | `new Kafka({ kafkaJS: { requestTimeout: 2000 } })` | error after 80 to 82 s |
-| The server accepts the connection and says nothing | `new Kafka({ kafkaJS: { authenticationTimeout: 1000 } })` | error after 26 to 28 s |
+| The server accepts the connection and says nothing | `new Kafka({ kafkaJS: { requestTimeout: 2000 } })` | error after 82 s |
+| The server accepts the connection and says nothing | `new Kafka({ kafkaJS: { authenticationTimeout: 1000 } })` | error after 27 to 28 s |
 | The server accepts the connection and says nothing | `new Kafka({ kafkaJS: { retry: { retries: 0 } } })` | error after 12 s |
 | The server goes silent, then a message | `new Kafka({ kafkaJS: { requestTimeout: 2000 } })` | **still waiting after 240 s** |
 | The server goes silent, then a message | `new Kafka({ kafkaJS: { timeout: 2000 } })` | **still waiting after 240 s** |
-| The server goes silent, then a message | `new Kafka({ kafkaJS: { retry: { retries: 0 } } })` | error after 30 s |
+| The server goes silent, then a message | `new Kafka({ kafkaJS: { retry: { retries: 0 } } })` | error after 30 to 31 s |
 | Closing while a message waits, server silent | [a time limit around the close](#close-with-a-time-limit) | closes after 2.0 s, and the process ends 3.0 s later |
 
 ## Close with a time limit

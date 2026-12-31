@@ -47,36 +47,68 @@
     "client": "pg",
     "case": "control",
     "variant": "default",
-    "ms": 6,
+    "ms": 0,
     "ok": true,
-    "exitMs": 13
+    "exitMs": 22
    },
    {
     "client": "postgres",
     "case": "control",
     "variant": "default",
-    "ms": 5,
+    "ms": 6,
     "ok": true,
-    "exitMs": 12
+    "exitMs": 20
    },
    {
     "client": "mysql2",
     "case": "control",
     "variant": "default",
-    "ms": 5,
+    "ms": 1,
     "ok": true,
-    "exitMs": 15
+    "exitMs": 24
    },
    {
     "client": "ioredis",
     "case": "control",
     "variant": "default",
-    "ms": 3,
+    "ms": 8,
     "ok": true,
-    "exitMs": 13
+    "exitMs": 25
    },
    {
     "client": "redis",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 19
+   },
+   {
+    "client": "mongodb",
+    "case": "control",
+    "variant": "default",
+    "ms": 7,
+    "ok": true,
+    "exitMs": 20
+   },
+   {
+    "client": "amqplib",
+    "case": "control",
+    "variant": "default",
+    "ms": 12,
+    "ok": true,
+    "exitMs": 18
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "control",
+    "variant": "default",
+    "ms": 14,
+    "ok": true,
+    "exitMs": 10
+   },
+   {
+    "client": "kafkajs",
     "case": "control",
     "variant": "default",
     "ms": 1,
@@ -84,50 +116,18 @@
     "exitMs": 20
    },
    {
-    "client": "mongodb",
-    "case": "control",
-    "variant": "default",
-    "ms": 9,
-    "ok": true,
-    "exitMs": 16
-   },
-   {
-    "client": "amqplib",
-    "case": "control",
-    "variant": "default",
-    "ms": 15,
-    "ok": true,
-    "exitMs": 11
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "control",
-    "variant": "default",
-    "ms": 16,
-    "ok": true,
-    "exitMs": 5
-   },
-   {
-    "client": "kafkajs",
-    "case": "control",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "exitMs": 9
-   },
-   {
     "client": "@confluentinc/kafka-javascript",
     "case": "control",
     "variant": "default",
-    "ms": 6,
+    "ms": 8,
     "ok": true,
-    "exitMs": 9
+    "exitMs": 13
    },
    {
     "client": "pg",
     "case": "refused",
     "variant": "default",
-    "ms": 49,
+    "ms": 123,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -137,2151 +137,15 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239847,
+     "ms": 239657,
      "ok": true
     },
-    "again": {
-     "ms": 1,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "connectionTimeoutMillis": 2000
-     }
-    },
-    "ms": 2013,
-    "ok": false,
-    "error": "Connection terminated due to connection timeout",
-    "again": {
-     "ms": 63,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240176,
-     "ok": true
-    },
-    "again": {
-     "ms": 5,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "query_timeout": 2000
-     }
-    },
-    "ms": 2004,
-    "ok": false,
-    "error": "Query read timeout",
-    "again": {
-     "ms": 48,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "statement_timeout": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240180,
-     "ok": true
-    },
-    "again": {
-     "ms": 9,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionTimeoutMillis": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240198,
-     "ok": true
-    },
-    "again": {
-     "ms": 4,
-     "ok": true
-    }
-   },
-   {
-    "client": "pg",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 0,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "pg",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 0,
-    "ok": true,
-    "exitMs": 38
-   },
-   {
-    "client": "pg",
-    "case": "closeIdle",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "allowExitOnIdle": true
-     }
-    },
-    "ms": 0,
-    "ok": true,
-    "exitMs": 56
-   },
-   {
-    "client": "pg",
-    "case": "closeBusy",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "pg",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2002,
-    "ok": true,
-    "exitMs": 2
-   },
-   {
-    "client": "postgres",
-    "case": "refused",
-    "variant": "default",
-    "ms": 31,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "postgres",
-    "case": "connect",
-    "variant": "default",
-    "ms": 30041,
-    "ok": false,
-    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
-    "again": {
-     "ms": 65,
-     "ok": true
-    }
-   },
-   {
-    "client": "postgres",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "connect_timeout": 2
-     }
-    },
-    "ms": 2011,
-    "ok": false,
-    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
-    "again": {
-     "ms": 46,
-     "ok": true
-    }
-   },
-   {
-    "client": "postgres",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240193,
-     "ok": true
-    },
-    "again": {
-     "ms": 3,
-     "ok": true
-    }
-   },
-   {
-    "client": "postgres",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "query_timeout": 2
-     }
-    },
-    "ms": 7005,
-    "ok": false,
-    "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
-    "again": {
-     "ms": 14,
-     "ok": true
-    }
-   },
-   {
-    "client": "postgres",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connection": {
-       "statement_timeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240183,
-     "ok": true
-    },
-    "again": {
-     "ms": 4,
-     "ok": true
-    }
-   },
-   {
-    "client": "postgres",
-    "case": "closeIdle",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "postgres",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2001,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "postgres",
-    "case": "closeBusy",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "postgres",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2002,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "mysql2",
-    "case": "refused",
-    "variant": "default",
-    "ms": 22,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "mysql2",
-    "case": "connect",
-    "variant": "default",
-    "ms": 10017,
-    "ok": false,
-    "error": "connect ETIMEDOUT",
-    "again": {
-     "ms": 100,
-     "ok": true
-    }
-   },
-   {
-    "client": "mysql2",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "connectTimeout": 2000
-     }
-    },
-    "ms": 2007,
-    "ok": false,
-    "error": "connect ETIMEDOUT",
-    "again": {
-     "ms": 98,
-     "ok": true
-    }
-   },
-   {
-    "client": "mysql2",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240228,
-     "ok": true
-    },
-    "again": {
-     "ms": 30,
-     "ok": true
-    }
-   },
-   {
-    "client": "mysql2",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "query": {
-      "timeout": 2000
-     }
-    },
-    "ms": 2002,
-    "ok": false,
-    "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
-    "again": {
-     "ms": 11,
-     "ok": true
-    }
-   },
-   {
-    "client": "mysql2",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectTimeout": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240229,
-     "ok": true
-    },
-    "again": {
-     "ms": 20,
-     "ok": true
-    }
-   },
-   {
-    "client": "mysql2",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "mysql2",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 1,
-    "ok": true,
-    "exitMs": 28
-   },
-   {
-    "client": "mysql2",
-    "case": "closeBusy",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "mysql2",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2003,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "ioredis",
-    "case": "refused",
-    "variant": "default",
-    "ms": 73319,
-    "ok": false,
-    "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
-   },
-   {
-    "client": "ioredis",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "maxRetriesPerRequest": 1
-     }
-    },
-    "ms": 182,
-    "ok": false,
-    "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
-   },
-   {
-    "client": "ioredis",
-    "case": "connect",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239581,
-     "ok": true
-    },
-    "again": {
-     "ms": 2,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "commandTimeout": 2000
-     }
-    },
-    "ms": 2003,
-    "ok": false,
-    "error": "Command timed out",
-    "again": {
-     "ms": 1,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectTimeout": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239551,
-     "ok": true
-    },
-    "again": {
-     "ms": 0,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240236,
-     "ok": true
-    },
-    "again": {
-     "ms": 7,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "commandTimeout": 2000
-     }
-    },
-    "ms": 2005,
-    "ok": false,
-    "error": "Command timed out",
-    "again": {
-     "ms": 5,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectTimeout": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240247,
-     "ok": true
-    },
-    "again": {
-     "ms": 15,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "maxRetriesPerRequest": 1
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240223,
-     "ok": true
-    },
-    "again": {
-     "ms": 13,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socketTimeout": 2000
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 241697,
-     "ok": true
-    },
-    "again": {
-     "ms": 3,
-     "ok": true
-    }
-   },
-   {
-    "client": "ioredis",
-    "case": "closeIdle",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "ioredis",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2007,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "ioredis",
-    "case": "closeIdle",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "commandTimeout": 2000
-     }
-    },
-    "ms": 2035,
-    "ok": false,
-    "error": "Command timed out",
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "ioredis",
-    "case": "closeIdle",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socketTimeout": 2000
-     }
-    },
-    "ms": 2010,
-    "ok": false,
-    "error": "Connection is closed.",
-    "exitMs": 5
-   },
-   {
-    "client": "ioredis",
-    "case": "closeBusy",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "ioredis",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2002,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "ioredis",
-    "case": "closeBusy",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socketTimeout": 2000
-     }
-    },
-    "ms": 1499,
-    "ok": false,
-    "error": "Connection is closed.",
-    "exitMs": 4
-   },
-   {
-    "client": "redis",
-    "case": "refused",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "redis",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "awaitConnect": false
-    },
-    "ms": 5005,
-    "ok": false,
-    "error": "Command timed out after 5000ms waiting to be sent"
-   },
-   {
-    "client": "redis",
-    "case": "connect",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239244,
-     "ok": true
-    },
-    "again": {
-     "ms": 2,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "awaitConnect": false,
-     "options": {
-      "commandOptions": {
-       "timeout": 2000,
-       "rejectInFlight": true
-      }
-     }
-    },
-    "ms": 2005,
-    "ok": false,
-    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
-    "again": {
-     "ms": 5,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socket": {
-       "connectTimeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239251,
-     "ok": true
-    },
-    "again": {
-     "ms": 15,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240255,
-     "ok": true
-    },
-    "again": {
-     "ms": 28,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "commandOptions": {
-       "timeout": 2000,
-       "rejectInFlight": true
-      }
-     }
-    },
-    "ms": 2001,
-    "ok": false,
-    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
-    "again": {
-     "ms": 10,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "commandOptions": {
-       "timeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240258,
-     "ok": true
-    },
-    "again": {
-     "ms": 20,
-     "ok": true
-    }
-   },
-   {
-    "client": "redis",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "exitMs": 56
-   },
-   {
-    "client": "redis",
-    "case": "closeBusy",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "redis",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2001,
-    "ok": true,
-    "exitMs": 5
-   },
-   {
-    "client": "mongodb",
-    "case": "refused",
-    "variant": "default",
-    "ms": 30030,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "mongodb",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "serverSelectionTimeoutMS": 2000
-     }
-    },
-    "ms": 2029,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "mongodb",
-    "case": "connect",
-    "variant": "default",
-    "ms": 30040,
-    "ok": false,
-    "error": "Server selection timed out after 30000 ms",
-    "again": {
-     "ms": 32,
-     "ok": false,
-     "error": "Topology is closed",
-     "fresh": {
-      "ms": 25,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "serverSelectionTimeoutMS": 2000
-     },
-     "awaitConnect": true
-    },
-    "ms": 2027,
-    "ok": false,
-    "error": "Server selection timed out after 2000 ms",
-    "again": {
-     "ms": 93,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "serverSelectionTimeoutMS": 2000
-     }
-    },
-    "ms": 2020,
-    "ok": false,
-    "error": "Server selection timed out after 2000 ms",
-    "again": {
-     "ms": 34,
-     "ok": false,
-     "error": "Topology is closed",
-     "fresh": {
-      "ms": 38,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "default",
-    "ms": 69316,
-    "ok": false,
-    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
      "ms": 47,
      "ok": true
     }
    },
    {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "query": {
-      "signalMs": 2000
-     }
-    },
-    "ms": 2002,
-    "ok": false,
-    "error": "Timed out during socket read (undefinedms)",
-    "again": {
-     "ms": 52,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socketTimeoutMS": 2000
-     }
-    },
-    "ms": 62211,
-    "ok": false,
-    "error": "connection 3 to 127.0.0.1:27017 timed out",
-    "again": {
-     "ms": 65,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "socketTimeoutMS": 2000,
-      "connectTimeoutMS": 2000
-     }
-    },
-    "ms": 6146,
-    "ok": false,
-    "error": "connection 3 to 127.0.0.1:27017 timed out",
-    "again": {
-     "ms": 55,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "timeoutMS": 2000
-     }
-    },
-    "ms": 69508,
-    "ok": false,
-    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
-    "again": {
-     "ms": 27,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "query": {
-      "maxTimeMS": 2000
-     }
-    },
-    "ms": 69868,
-    "ok": false,
-    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
-    "again": {
-     "ms": 44,
-     "ok": true
-    }
-   },
-   {
-    "client": "mongodb",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 2,
-    "ok": true,
-    "exitMs": 90
-   },
-   {
-    "client": "mongodb",
-    "case": "closeBusy",
-    "variant": "default",
-    "ms": 90395,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "mongodb",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2001,
-    "ok": true,
-    "exitMs": 5
-   },
-   {
-    "client": "amqplib",
-    "case": "refused",
-    "variant": "default",
-    "ms": 389,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "amqplib",
-    "case": "connect",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240416,
-     "ok": true
-    },
-    "again": {
-     "ms": 5,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "timeout": 2000
-     }
-    },
-    "ms": 2385,
-    "ok": false,
-    "error": "connect ETIMEDOUT",
-    "again": {
-     "ms": 98,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "heartbeat": 1
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240397,
-     "ok": true
-    },
-    "again": {
-     "ms": 1,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "query",
-    "variant": "default",
-    "ms": 178314,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "Channel closed",
-     "fresh": {
-      "ms": 56,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "heartbeat": 1
-    },
-    "ms": 2342,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "Channel closed",
-     "fresh": {
-      "ms": 76,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "timeout": 2000
-     }
-    },
-    "ms": 178197,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "Channel closed",
-     "fresh": {
-      "ms": 77,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "keepAlive": true,
-      "keepAliveDelay": 1000
-     }
-    },
-    "ms": 178149,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 1,
-     "ok": false,
-     "error": "Channel closed",
-     "fresh": {
-      "ms": 84,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "confirm": false
-    },
-    "ms": 0,
-    "ok": true,
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "Channel closed",
-     "fresh": {
-      "ms": 84,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "amqplib",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 178236,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqplib",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2035,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "amqplib",
-    "case": "closeIdle",
-    "variant": "tried",
-    "change": {
-     "heartbeat": 1
-    },
-    "ms": 2200,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqplib",
-    "case": "closeBusy",
-    "variant": "default",
-    "ms": 177587,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqplib",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2003,
-    "ok": true,
-    "exitMs": 4
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "refused",
-    "variant": "default",
-    "waitingMs": 240000
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "query": {
-      "timeout": 2000
-     }
-    },
-    "ms": 2003,
-    "ok": false,
-    "error": "timeout"
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "connect",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239974,
-     "ok": true
-    },
-    "again": {
-     "ms": 3,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "query": {
-      "timeout": 2000
-     }
-    },
-    "ms": 2026,
-    "ok": false,
-    "error": "timeout",
-    "again": {
-     "ms": 42,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionOptions": {
-       "timeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240047,
-     "ok": true
-    },
-    "again": {
-     "ms": 2,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "query",
-    "variant": "default",
-    "ms": 13512,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 13,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "query": {
-      "timeout": 2000
-     }
-    },
-    "ms": 2000,
-    "ok": false,
-    "error": "timeout",
-    "again": {
-     "ms": 15,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "heartbeatIntervalInSeconds": 1
-     }
-    },
-    "ms": 1518,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 1,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionOptions": {
-       "timeout": 2000
-      }
-     }
-    },
-    "ms": 13792,
-    "ok": false,
-    "error": "channel closed",
-    "again": {
-     "ms": 5,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 13552,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "closeIdle",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2001,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "closeIdle",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "heartbeatIntervalInSeconds": 1
-     }
-    },
-    "ms": 1766,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "closeBusy",
-    "variant": "default",
-    "ms": 13356,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2000,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "kafkajs",
-    "case": "refused",
-    "variant": "default",
-    "ms": 7556,
-    "ok": false,
-    "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "kafkajs",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 39,
-    "ok": false,
-    "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "default",
-    "ms": 41678,
-    "ok": false,
-    "error": "Broker not connected",
-    "again": {
-     "ms": 9614,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 16,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "requestTimeout": 2000,
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 2139,
-    "ok": false,
-    "error": "Request ApiVersions(key: 18, version: 2) timed out",
-    "again": {
-     "ms": 30,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 69,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionTimeout": 2000
-     }
-    },
-    "ms": 40356,
-    "ok": false,
-    "error": "Broker not connected",
-    "again": {
-     "ms": 10943,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 19,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "requestTimeout": 2000
-     }
-    },
-    "ms": 10609,
-    "ok": false,
-    "error": "Broker not connected",
-    "again": {
-     "ms": 9197,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 17,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 30092,
-    "ok": false,
-    "error": "Request ApiVersions(key: 18, version: 2) timed out",
-    "again": {
-     "ms": 21,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 60,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "default",
-    "ms": 188727,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 12,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "requestTimeout": 2000,
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 2018,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 23,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionTimeout": 2000
-     }
-    },
-    "ms": 188973,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 16,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "requestTimeout": 2000
-     }
-    },
-    "ms": 25298,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 57,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 30033,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 16,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "query": {
-      "timeout": 2000
-     }
-    },
-    "ms": 190645,
-    "ok": false,
-    "error": "Request Produce(key: 0, version: 7) timed out",
-    "again": {
-     "ms": 52,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "query": {
-      "acks": 0
-     }
-    },
-    "ms": 1,
-    "ok": true,
-    "again": {
-     "ms": 23,
-     "ok": true
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "exitMs": 61
-   },
-   {
-    "client": "kafkajs",
-    "case": "closeBusy",
-    "variant": "default",
-    "ms": 29532,
-    "ok": true,
-    "stillRunningMs": 10000
-   },
-   {
-    "client": "kafkajs",
-    "case": "closeBusy",
-    "variant": "fix",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2000,
-    "ok": true,
-    "exitMs": 4
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "refused",
-    "variant": "default",
-    "ms": 82020,
-    "ok": false,
-    "error": "-195: broker transport failure"
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "refused",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "authenticationTimeout": 1000,
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 3079,
-    "ok": false,
-    "error": "-195: broker transport failure"
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "refused",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 12081,
-    "ok": false,
-    "error": "-195: broker transport failure"
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "default",
-    "ms": 81702,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 183,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "authenticationTimeout": 1000,
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 3064,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 172,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "requestTimeout": 2000
-      }
-     }
-    },
-    "ms": 81183,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 169,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "authenticationTimeout": 1000
-      }
-     }
-    },
-    "ms": 27741,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 177,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 12088,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 169,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "query",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 240992,
-     "ok": true
-    },
-    "again": {
-     "ms": 29,
-     "ok": true
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "query",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "delivery.timeout.ms": 2000
-     }
-    },
-    "ms": 2081,
-    "ok": false,
-    "error": "-192: Local: Message timed out",
-    "again": {
-     "ms": 63,
-     "ok": true
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "requestTimeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 241067,
-     "ok": true
-    },
-    "again": {
-     "ms": 49,
-     "ok": true
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "timeout": 2000
-      }
-     }
-    },
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 241094,
-     "ok": true
-    },
-    "again": {
-     "ms": 28,
-     "ok": true
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "query",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 30150,
-    "ok": false,
-    "error": "-192: Local: Message timed out",
-    "again": {
-     "ms": 36,
-     "ok": true
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "closeIdle",
-    "variant": "default",
-    "ms": 55,
-    "ok": true,
-    "exitMs": 78
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "closeBusy",
-    "variant": "default",
-    "ms": 5014,
-    "ok": true,
-    "exitMs": 4
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "closeBusy",
-    "variant": "tried",
-    "change": {
-     "limit": 2000
-    },
-    "ms": 2003,
-    "ok": true,
-    "exitMs": 3024
-   },
-   {
-    "client": "pg",
-    "case": "restart",
-    "variant": "default",
-    "died": "Error: Connection terminated unexpectedly"
-   },
-   {
-    "client": "pg",
-    "case": "restart",
-    "variant": "fix",
-    "ms": 16,
-    "ok": true
-   },
-   {
-    "client": "postgres",
-    "case": "restart",
-    "variant": "default",
-    "ms": 8,
-    "ok": true
-   },
-   {
-    "client": "mysql2",
-    "case": "restart",
-    "variant": "default",
-    "ms": 9,
-    "ok": true
-   },
-   {
-    "client": "ioredis",
-    "case": "restart",
-    "variant": "default",
-    "ms": 0,
-    "ok": true
-   },
-   {
-    "client": "ioredis",
-    "case": "restart",
-    "variant": "fix",
-    "ms": 3,
-    "ok": true
-   },
-   {
-    "client": "redis",
-    "case": "restart",
-    "variant": "default",
-    "died": "SocketClosedUnexpectedlyError: Socket closed unexpectedly"
-   },
-   {
-    "client": "redis",
-    "case": "restart",
-    "variant": "fix",
-    "ms": 4,
-    "ok": true
-   },
-   {
-    "client": "mongodb",
-    "case": "restart",
-    "variant": "default",
-    "ms": 5,
-    "ok": true
-   },
-   {
-    "client": "amqplib",
-    "case": "restart",
-    "variant": "default",
-    "died": "Error: read ECONNRESET"
-   },
-   {
-    "client": "amqplib",
-    "case": "restart",
-    "variant": "fix",
-    "ms": 0,
-    "ok": false,
-    "error": "Channel closed",
-    "fresh": {
-     "ms": 69,
-     "ok": true
-    }
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "restart",
-    "variant": "default",
-    "ms": 3,
-    "ok": true
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "restart",
-    "variant": "fix",
-    "ms": 5,
-    "ok": true
-   },
-   {
-    "client": "kafkajs",
-    "case": "restart",
-    "variant": "default",
-    "ms": 11,
-    "ok": true
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "restart",
-    "variant": "default",
-    "ms": 12,
-    "ok": true
-   }
-  ],
-  [
-   {
-    "client": "pg",
-    "case": "control",
-    "variant": "default",
-    "ms": 6,
-    "ok": true,
-    "exitMs": 13
-   },
-   {
-    "client": "postgres",
-    "case": "control",
-    "variant": "default",
-    "ms": 4,
-    "ok": true,
-    "exitMs": 3
-   },
-   {
-    "client": "mysql2",
-    "case": "control",
-    "variant": "default",
-    "ms": 7,
-    "ok": true,
-    "exitMs": 16
-   },
-   {
-    "client": "ioredis",
-    "case": "control",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "exitMs": 8
-   },
-   {
-    "client": "redis",
-    "case": "control",
-    "variant": "default",
-    "ms": 1,
-    "ok": true,
-    "exitMs": 8
-   },
-   {
-    "client": "mongodb",
-    "case": "control",
-    "variant": "default",
-    "ms": 12,
-    "ok": true,
-    "exitMs": 9
-   },
-   {
-    "client": "amqplib",
-    "case": "control",
-    "variant": "default",
-    "ms": 10,
-    "ok": true,
-    "exitMs": 5
-   },
-   {
-    "client": "amqp-connection-manager",
-    "case": "control",
-    "variant": "default",
-    "ms": 16,
-    "ok": true,
-    "exitMs": 6
-   },
-   {
-    "client": "kafkajs",
-    "case": "control",
-    "variant": "default",
-    "ms": 2,
-    "ok": true,
-    "exitMs": 11
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "control",
-    "variant": "default",
-    "ms": 11,
-    "ok": true,
-    "exitMs": 9
-   },
-   {
-    "client": "pg",
-    "case": "refused",
-    "variant": "default",
-    "ms": 99,
-    "ok": false,
-    "error": "connect ECONNREFUSED 127.0.0.1:1"
-   },
-   {
-    "client": "pg",
-    "case": "connect",
-    "variant": "default",
-    "waitingMs": 240000,
-    "afterwards": {
-     "ms": 239886,
-     "ok": true
-    },
-    "again": {
-     "ms": 44,
-     "ok": true
-    }
-   },
-   {
     "client": "pg",
     "case": "connect",
     "variant": "fix",
@@ -2290,11 +154,11 @@
       "connectionTimeoutMillis": 2000
      }
     },
-    "ms": 2058,
+    "ms": 2043,
     "ok": false,
     "error": "Connection terminated due to connection timeout",
     "again": {
-     "ms": 98,
+     "ms": 71,
      "ok": true
     }
    },
@@ -2304,11 +168,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240091,
+     "ms": 240086,
      "ok": true
     },
     "again": {
-     "ms": 23,
+     "ms": 17,
      "ok": true
     }
    },
@@ -2321,11 +185,11 @@
       "query_timeout": 2000
      }
     },
-    "ms": 2004,
+    "ms": 2003,
     "ok": false,
     "error": "Query read timeout",
     "again": {
-     "ms": 56,
+     "ms": 59,
      "ok": true
     }
    },
@@ -2340,11 +204,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240103,
+     "ms": 240078,
      "ok": true
     },
     "again": {
-     "ms": 37,
+     "ms": 10,
      "ok": true
     }
    },
@@ -2359,11 +223,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240083,
+     "ms": 240086,
      "ok": true
     },
     "again": {
-     "ms": 28,
+     "ms": 13,
      "ok": true
     }
    },
@@ -2382,9 +246,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 64,
+    "ms": 0,
     "ok": true,
-    "exitMs": 58
+    "exitMs": 36
    },
    {
     "client": "pg",
@@ -2397,7 +261,7 @@
     },
     "ms": 0,
     "ok": true,
-    "exitMs": 115
+    "exitMs": 97
    },
    {
     "client": "pg",
@@ -2414,13 +278,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "postgres",
     "case": "refused",
     "variant": "default",
-    "ms": 27,
+    "ms": 52,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -2432,7 +296,7 @@
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 90,
+     "ms": 93,
      "ok": true
     }
    },
@@ -2445,11 +309,11 @@
       "connect_timeout": 2
      }
     },
-    "ms": 2016,
+    "ms": 2029,
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 69,
+     "ms": 92,
      "ok": true
     }
    },
@@ -2459,11 +323,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240085,
+     "ms": 240068,
      "ok": true
     },
     "again": {
-     "ms": 10,
+     "ms": 16,
      "ok": true
     }
    },
@@ -2480,7 +344,7 @@
     "ok": false,
     "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
     "again": {
-     "ms": 64,
+     "ms": 52,
      "ok": true
     }
    },
@@ -2497,11 +361,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240078,
+     "ms": 240080,
      "ok": true
     },
     "again": {
-     "ms": 17,
+     "ms": 16,
      "ok": true
     }
    },
@@ -2518,9 +382,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2003,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "postgres",
@@ -2537,13 +401,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "mysql2",
     "case": "refused",
     "variant": "default",
-    "ms": 23,
+    "ms": 34,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -2551,11 +415,11 @@
     "client": "mysql2",
     "case": "connect",
     "variant": "default",
-    "ms": 10005,
+    "ms": 10026,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 79,
+     "ms": 123,
      "ok": true
     }
    },
@@ -2568,11 +432,11 @@
       "connectTimeout": 2000
      }
     },
-    "ms": 2021,
+    "ms": 2028,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 102,
+     "ms": 98,
      "ok": true
     }
    },
@@ -2582,11 +446,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240129,
+     "ms": 240114,
      "ok": true
     },
     "again": {
-     "ms": 40,
+     "ms": 15,
      "ok": true
     }
    },
@@ -2603,7 +467,7 @@
     "ok": false,
     "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
     "again": {
-     "ms": 18,
+     "ms": 23,
      "ok": true
     }
    },
@@ -2618,11 +482,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240100,
+     "ms": 240116,
      "ok": true
     },
     "again": {
-     "ms": 9,
+     "ms": 23,
      "ok": true
     }
    },
@@ -2630,7 +494,7 @@
     "client": "mysql2",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 1,
+    "ms": 16,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -2641,9 +505,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 12,
+    "ms": 33,
     "ok": true,
-    "exitMs": 75
+    "exitMs": 84
    },
    {
     "client": "mysql2",
@@ -2660,13 +524,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "ioredis",
     "case": "refused",
     "variant": "default",
-    "ms": 73747,
+    "ms": 73972,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -2679,7 +543,7 @@
       "maxRetriesPerRequest": 1
      }
     },
-    "ms": 175,
+    "ms": 201,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -2689,11 +553,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239506,
+     "ms": 239334,
      "ok": true
     },
     "again": {
-     "ms": 9,
+     "ms": 21,
      "ok": true
     }
    },
@@ -2706,11 +570,11 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2005,
+    "ms": 2003,
     "ok": false,
     "error": "Command timed out",
     "again": {
-     "ms": 20,
+     "ms": 66,
      "ok": true
     }
    },
@@ -2725,7 +589,7 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239490,
+     "ms": 239287,
      "ok": true
     },
     "again": {
@@ -2739,7 +603,7 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240135,
+     "ms": 240113,
      "ok": true
     },
     "again": {
@@ -2775,11 +639,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240162,
+     "ms": 240129,
      "ok": true
     },
     "again": {
-     "ms": 16,
+     "ms": 1,
      "ok": true
     }
    },
@@ -2794,11 +658,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240132,
+     "ms": 240094,
      "ok": true
     },
     "again": {
-     "ms": 24,
+     "ms": 4,
      "ok": true
     }
    },
@@ -2813,11 +677,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240994,
+     "ms": 240908,
      "ok": true
     },
     "again": {
-     "ms": 9,
+     "ms": 1,
      "ok": true
     }
    },
@@ -2834,9 +698,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2025,
+    "ms": 2007,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 6
    },
    {
     "client": "ioredis",
@@ -2847,7 +711,7 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2009,
+    "ms": 2002,
     "ok": false,
     "error": "Command timed out",
     "stillRunningMs": 10000
@@ -2861,10 +725,10 @@
       "socketTimeout": 2000
      }
     },
-    "ms": 2011,
+    "ms": 2003,
     "ok": false,
     "error": "Connection is closed.",
-    "exitMs": 4
+    "exitMs": 9
    },
    {
     "client": "ioredis",
@@ -2881,7 +745,7 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 6
    },
    {
     "client": "ioredis",
@@ -2892,10 +756,10 @@
       "socketTimeout": 2000
      }
     },
-    "ms": 1498,
+    "ms": 1502,
     "ok": false,
     "error": "Connection is closed.",
-    "exitMs": 4
+    "exitMs": 10
    },
    {
     "client": "redis",
@@ -2920,7 +784,2143 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239253,
+     "ms": 238927,
+     "ok": true
+    },
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false,
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2003,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 32,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socket": {
+       "connectTimeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 238899,
+     "ok": true
+    },
+    "again": {
+     "ms": 12,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240112,
+     "ok": true
+    },
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000,
+       "rejectInFlight": true
+      }
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
+    "again": {
+     "ms": 26,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandOptions": {
+       "timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240112,
+     "ok": true
+    },
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "redis",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 14,
+    "ok": true,
+    "exitMs": 220
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "redis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 7
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "default",
+    "ms": 30022,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2022,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30047,
+    "ok": false,
+    "error": "Server selection timed out after 30000 ms",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Topology is closed",
+     "fresh": {
+      "ms": 40,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     },
+     "awaitConnect": true
+    },
+    "ms": 2013,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 84,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "serverSelectionTimeoutMS": 2000
+     }
+    },
+    "ms": 2024,
+    "ok": false,
+    "error": "Server selection timed out after 2000 ms",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Topology is closed",
+     "fresh": {
+      "ms": 30,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "default",
+    "ms": 69866,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 59,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "signalMs": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Timed out during socket read (undefinedms)",
+    "again": {
+     "ms": 64,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000
+     }
+    },
+    "ms": 62157,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 66,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeoutMS": 2000,
+      "connectTimeoutMS": 2000
+     }
+    },
+    "ms": 6307,
+    "ok": false,
+    "error": "connection 3 to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 35,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "timeoutMS": 2000
+     }
+    },
+    "ms": 69918,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 67,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "query": {
+      "maxTimeMS": 2000
+     }
+    },
+    "ms": 70104,
+    "ok": false,
+    "error": "connection <monitor> to 127.0.0.1:27017 timed out",
+    "again": {
+     "ms": 50,
+     "ok": true
+    }
+   },
+   {
+    "client": "mongodb",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 72,
+    "ok": true,
+    "exitMs": 174
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 90355,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mongodb",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2006,
+    "ok": true,
+    "exitMs": 5
+   },
+   {
+    "client": "amqplib",
+    "case": "refused",
+    "variant": "default",
+    "ms": 447,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "amqplib",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240287,
+     "ok": true
+    },
+    "again": {
+     "ms": 15,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2451,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 144,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "heartbeat": 1
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240310,
+     "ok": true
+    },
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "query",
+    "variant": "default",
+    "ms": 177964,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 6,
+     "ok": false,
+     "error": "Channel closed",
+     "fresh": {
+      "ms": 77,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "heartbeat": 1
+    },
+    "ms": 1853,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "Channel closed",
+     "fresh": {
+      "ms": 119,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "timeout": 2000
+     }
+    },
+    "ms": 177859,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "Channel closed",
+     "fresh": {
+      "ms": 92,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "keepAlive": true,
+      "keepAliveDelay": 1000
+     }
+    },
+    "ms": 177722,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "Channel closed",
+     "fresh": {
+      "ms": 87,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "confirm": false
+    },
+    "ms": 20,
+    "ok": true,
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "Channel closed",
+     "fresh": {
+      "ms": 87,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "amqplib",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 178025,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqplib",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2022,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "amqplib",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "heartbeat": 1
+    },
+    "ms": 1799,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqplib",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 177682,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqplib",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2003,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "refused",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2003,
+    "ok": false,
+    "error": "timeout"
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 239769,
+     "ok": true
+    },
+    "again": {
+     "ms": 2,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "timeout",
+    "again": {
+     "ms": 27,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionOptions": {
+       "timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 239754,
+     "ok": true
+    },
+    "again": {
+     "ms": 15,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "query",
+    "variant": "default",
+    "ms": 13504,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 11,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "timeout",
+    "again": {
+     "ms": 5,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "heartbeatIntervalInSeconds": 1
+     }
+    },
+    "ms": 1501,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 4,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionOptions": {
+       "timeout": 2000
+      }
+     }
+    },
+    "ms": 12971,
+    "ok": false,
+    "error": "channel closed",
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 13541,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2001,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "heartbeatIntervalInSeconds": 1
+     }
+    },
+    "ms": 1589,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 13141,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2001,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "kafkajs",
+    "case": "refused",
+    "variant": "default",
+    "ms": 7267,
+    "ok": false,
+    "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "kafkajs",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 37,
+    "ok": false,
+    "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "default",
+    "ms": 39891,
+    "ok": false,
+    "error": "Broker not connected",
+    "again": {
+     "ms": 7644,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 14,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "requestTimeout": 2000,
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 2128,
+    "ok": false,
+    "error": "Request ApiVersions(key: 18, version: 2) timed out",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 92,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeout": 2000
+     }
+    },
+    "ms": 40586,
+    "ok": false,
+    "error": "Broker not connected",
+    "again": {
+     "ms": 8601,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 12,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "requestTimeout": 2000
+     }
+    },
+    "ms": 9984,
+    "ok": false,
+    "error": "Broker not connected",
+    "again": {
+     "ms": 9592,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 13,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 30075,
+    "ok": false,
+    "error": "Request ApiVersions(key: 18, version: 2) timed out",
+    "again": {
+     "ms": 1,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 48,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "default",
+    "ms": 187071,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 12,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "requestTimeout": 2000,
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 2066,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 8,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeout": 2000
+     }
+    },
+    "ms": 189064,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "requestTimeout": 2000
+     }
+    },
+    "ms": 21877,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 31,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 30092,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 193286,
+    "ok": false,
+    "error": "Request Produce(key: 0, version: 7) timed out",
+    "again": {
+     "ms": 23,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "query": {
+      "acks": 0
+     }
+    },
+    "ms": 1,
+    "ok": true,
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 129
+   },
+   {
+    "client": "kafkajs",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 29523,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "kafkajs",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2000,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "refused",
+    "variant": "default",
+    "ms": 81822,
+    "ok": false,
+    "error": "-195: broker transport failure"
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "authenticationTimeout": 1000,
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 3059,
+    "ok": false,
+    "error": "-195: broker transport failure"
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "refused",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 12076,
+    "ok": false,
+    "error": "-195: broker transport failure"
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "default",
+    "ms": 82601,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 185,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "authenticationTimeout": 1000,
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 3079,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 96,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "requestTimeout": 2000
+      }
+     }
+    },
+    "ms": 81955,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 174,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "authenticationTimeout": 1000
+      }
+     }
+    },
+    "ms": 27069,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 65,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 12049,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 164,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 241027,
+     "ok": true
+    },
+    "again": {
+     "ms": 27,
+     "ok": true
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "delivery.timeout.ms": 2000
+     }
+    },
+    "ms": 2906,
+    "ok": false,
+    "error": "-192: Local: Message timed out",
+    "again": {
+     "ms": 28,
+     "ok": true
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "requestTimeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240917,
+     "ok": true
+    },
+    "again": {
+     "ms": 20,
+     "ok": true
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240856,
+     "ok": true
+    },
+    "again": {
+     "ms": 19,
+     "ok": true
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 30846,
+    "ok": false,
+    "error": "-192: Local: Message timed out",
+    "again": {
+     "ms": 23,
+     "ok": true
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 28,
+    "ok": true,
+    "exitMs": 91
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "closeBusy",
+    "variant": "default",
+    "ms": 5013,
+    "ok": true,
+    "exitMs": 5
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "closeBusy",
+    "variant": "tried",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 3009
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "default",
+    "died": "error: terminating connection due to unexpected postmaster exit"
+   },
+   {
+    "client": "pg",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 17,
+    "ok": true
+   },
+   {
+    "client": "postgres",
+    "case": "restart",
+    "variant": "default",
+    "ms": 18,
+    "ok": true
+   },
+   {
+    "client": "mysql2",
+    "case": "restart",
+    "variant": "default",
+    "ms": 8,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "default",
+    "ms": 5,
+    "ok": true
+   },
+   {
+    "client": "ioredis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 3,
+    "ok": true
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "default",
+    "died": "SocketClosedUnexpectedlyError: Socket closed unexpectedly"
+   },
+   {
+    "client": "redis",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 4,
+    "ok": true
+   },
+   {
+    "client": "mongodb",
+    "case": "restart",
+    "variant": "default",
+    "ms": 5,
+    "ok": true
+   },
+   {
+    "client": "amqplib",
+    "case": "restart",
+    "variant": "default",
+    "died": "Error: read ECONNRESET"
+   },
+   {
+    "client": "amqplib",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 0,
+    "ok": false,
+    "error": "Channel closed",
+    "fresh": {
+     "ms": 55,
+     "ok": true
+    }
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "restart",
+    "variant": "default",
+    "ms": 2,
+    "ok": true
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "restart",
+    "variant": "fix",
+    "ms": 4,
+    "ok": true
+   },
+   {
+    "client": "kafkajs",
+    "case": "restart",
+    "variant": "default",
+    "ms": 10,
+    "ok": true
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "restart",
+    "variant": "default",
+    "ms": 15,
+    "ok": true
+   }
+  ],
+  [
+   {
+    "client": "pg",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 14
+   },
+   {
+    "client": "postgres",
+    "case": "control",
+    "variant": "default",
+    "ms": 9,
+    "ok": true,
+    "exitMs": 14
+   },
+   {
+    "client": "mysql2",
+    "case": "control",
+    "variant": "default",
+    "ms": 0,
+    "ok": true,
+    "exitMs": 21
+   },
+   {
+    "client": "ioredis",
+    "case": "control",
+    "variant": "default",
+    "ms": 7,
+    "ok": true,
+    "exitMs": 22
+   },
+   {
+    "client": "redis",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 18
+   },
+   {
+    "client": "mongodb",
+    "case": "control",
+    "variant": "default",
+    "ms": 5,
+    "ok": true,
+    "exitMs": 19
+   },
+   {
+    "client": "amqplib",
+    "case": "control",
+    "variant": "default",
+    "ms": 7,
+    "ok": true,
+    "exitMs": 16
+   },
+   {
+    "client": "amqp-connection-manager",
+    "case": "control",
+    "variant": "default",
+    "ms": 22,
+    "ok": true,
+    "exitMs": 8
+   },
+   {
+    "client": "kafkajs",
+    "case": "control",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "exitMs": 20
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "control",
+    "variant": "default",
+    "ms": 8,
+    "ok": true,
+    "exitMs": 13
+   },
+   {
+    "client": "pg",
+    "case": "refused",
+    "variant": "default",
+    "ms": 81,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 239750,
+     "ok": true
+    },
+    "again": {
+     "ms": 17,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "ms": 2042,
+    "ok": false,
+    "error": "Connection terminated due to connection timeout",
+    "again": {
+     "ms": 25,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240100,
+     "ok": true
+    },
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2000
+     }
+    },
+    "ms": 2001,
+    "ok": false,
+    "error": "Query read timeout",
+    "again": {
+     "ms": 59,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "statement_timeout": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240105,
+     "ok": true
+    },
+    "again": {
+     "ms": 20,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeoutMillis": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240088,
+     "ok": true
+    },
+    "again": {
+     "ms": 36,
+     "ok": true
+    }
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 0,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 55
+   },
+   {
+    "client": "pg",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "allowExitOnIdle": true
+     }
+    },
+    "ms": 0,
+    "ok": true,
+    "exitMs": 55
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "pg",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "postgres",
+    "case": "refused",
+    "variant": "default",
+    "ms": 37,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "default",
+    "ms": 30024,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 78,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connect_timeout": 2
+     }
+    },
+    "ms": 2018,
+    "ok": false,
+    "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
+    "again": {
+     "ms": 54,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240099,
+     "ok": true
+    },
+    "again": {
+     "ms": 30,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "query_timeout": 2
+     }
+    },
+    "ms": 7006,
+    "ok": false,
+    "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
+    "again": {
+     "ms": 76,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connection": {
+       "statement_timeout": 2000
+      }
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240077,
+     "ok": true
+    },
+    "again": {
+     "ms": 24,
+     "ok": true
+    }
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "postgres",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "postgres",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "mysql2",
+    "case": "refused",
+    "variant": "default",
+    "ms": 49,
+    "ok": false,
+    "error": "connect ECONNREFUSED 127.0.0.1:1"
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "default",
+    "ms": 10015,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 92,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "ms": 2033,
+    "ok": false,
+    "error": "connect ETIMEDOUT",
+    "again": {
+     "ms": 92,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240112,
+     "ok": true
+    },
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "query": {
+      "timeout": 2000
+     }
+    },
+    "ms": 2029,
+    "ok": false,
+    "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240133,
+     "ok": true
+    },
+    "again": {
+     "ms": 7,
+     "ok": true
+    }
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "default",
+    "ms": 1,
+    "ok": true,
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 1,
+    "ok": true,
+    "exitMs": 64
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "mysql2",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 4
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "default",
+    "ms": 73643,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "ms": 154,
+    "ok": false,
+    "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 239359,
+     "ok": true
+    },
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2002,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 9,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 239355,
+     "ok": true
+    },
+    "again": {
+     "ms": 0,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240153,
+     "ok": true
+    },
+    "again": {
+     "ms": 13,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2010,
+    "ok": false,
+    "error": "Command timed out",
+    "again": {
+     "ms": 15,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectTimeout": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240113,
+     "ok": true
+    },
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "maxRetriesPerRequest": 1
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 240123,
+     "ok": true
+    },
+    "again": {
+     "ms": 14,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "query",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeout": 2000
+     }
+    },
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 241021,
+     "ok": true
+    },
+    "again": {
+     "ms": 35,
+     "ok": true
+    }
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2005,
+    "ok": true,
+    "exitMs": 5
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "commandTimeout": 2000
+     }
+    },
+    "ms": 2007,
+    "ok": false,
+    "error": "Command timed out",
+    "stillRunningMs": 10000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeIdle",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeout": 2000
+     }
+    },
+    "ms": 2008,
+    "ok": false,
+    "error": "Connection is closed.",
+    "exitMs": 7
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "fix",
+    "change": {
+     "limit": 2000
+    },
+    "ms": 2002,
+    "ok": true,
+    "exitMs": 5
+   },
+   {
+    "client": "ioredis",
+    "case": "closeBusy",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "socketTimeout": 2000
+     }
+    },
+    "ms": 1485,
+    "ok": false,
+    "error": "Connection is closed.",
+    "exitMs": 8
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "default",
+    "waitingMs": 240000
+   },
+   {
+    "client": "redis",
+    "case": "refused",
+    "variant": "fix",
+    "change": {
+     "awaitConnect": false
+    },
+    "ms": 5003,
+    "ok": false,
+    "error": "Command timed out after 5000ms waiting to be sent"
+   },
+   {
+    "client": "redis",
+    "case": "connect",
+    "variant": "default",
+    "waitingMs": 240000,
+    "afterwards": {
+     "ms": 238994,
      "ok": true
     },
     "again": {
@@ -2945,7 +2945,7 @@
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 32,
+     "ms": 23,
      "ok": true
     }
    },
@@ -2962,11 +2962,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239205,
+     "ms": 238918,
      "ok": true
     },
     "again": {
-     "ms": 10,
+     "ms": 17,
      "ok": true
     }
    },
@@ -2976,11 +2976,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240179,
+     "ms": 240105,
      "ok": true
     },
     "again": {
-     "ms": 34,
+     "ms": 17,
      "ok": true
     }
    },
@@ -2996,11 +2996,11 @@
       }
      }
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 21,
+     "ms": 30,
      "ok": true
     }
    },
@@ -3017,11 +3017,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240178,
+     "ms": 240148,
      "ok": true
     },
     "again": {
-     "ms": 30,
+     "ms": 22,
      "ok": true
     }
    },
@@ -3031,7 +3031,7 @@
     "variant": "default",
     "ms": 1,
     "ok": true,
-    "exitMs": 127
+    "exitMs": 167
    },
    {
     "client": "redis",
@@ -3046,15 +3046,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 5
+    "exitMs": 6
    },
    {
     "client": "mongodb",
     "case": "refused",
     "variant": "default",
-    "ms": 30019,
+    "ms": 30022,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -3067,7 +3067,7 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2018,
+    "ms": 2024,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -3075,15 +3075,15 @@
     "client": "mongodb",
     "case": "connect",
     "variant": "default",
-    "ms": 30037,
+    "ms": 30039,
     "ok": false,
     "error": "Server selection timed out after 30000 ms",
     "again": {
-     "ms": 3,
+     "ms": 1,
      "ok": false,
      "error": "Topology is closed",
      "fresh": {
-      "ms": 24,
+      "ms": 26,
       "ok": true
      }
     }
@@ -3098,11 +3098,11 @@
      },
      "awaitConnect": true
     },
-    "ms": 2008,
+    "ms": 2019,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 100,
+     "ms": 67,
      "ok": true
     }
    },
@@ -3115,15 +3115,15 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2018,
+    "ms": 2029,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 29,
+     "ms": 22,
      "ok": false,
      "error": "Topology is closed",
      "fresh": {
-      "ms": 42,
+      "ms": 37,
       "ok": true
      }
     }
@@ -3132,11 +3132,11 @@
     "client": "mongodb",
     "case": "query",
     "variant": "default",
-    "ms": 69522,
+    "ms": 69627,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 60,
+     "ms": 66,
      "ok": true
     }
    },
@@ -3149,11 +3149,11 @@
       "signalMs": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2003,
     "ok": false,
     "error": "Timed out during socket read (undefinedms)",
     "again": {
-     "ms": 70,
+     "ms": 73,
      "ok": true
     }
    },
@@ -3166,11 +3166,11 @@
       "socketTimeoutMS": 2000
      }
     },
-    "ms": 62231,
+    "ms": 62180,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 67,
+     "ms": 68,
      "ok": true
     }
    },
@@ -3184,11 +3184,11 @@
       "connectTimeoutMS": 2000
      }
     },
-    "ms": 6070,
+    "ms": 6301,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 58,
+     "ms": 42,
      "ok": true
     }
    },
@@ -3201,11 +3201,11 @@
       "timeoutMS": 2000
      }
     },
-    "ms": 70049,
+    "ms": 69289,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 22,
+     "ms": 62,
      "ok": true
     }
    },
@@ -3218,11 +3218,11 @@
       "maxTimeMS": 2000
      }
     },
-    "ms": 69888,
+    "ms": 69851,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 43,
+     "ms": 52,
      "ok": true
     }
    },
@@ -3230,15 +3230,15 @@
     "client": "mongodb",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 47,
+    "ms": 12,
     "ok": true,
-    "exitMs": 108
+    "exitMs": 136
    },
    {
     "client": "mongodb",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 90240,
+    "ms": 90595,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3257,7 +3257,7 @@
     "client": "amqplib",
     "case": "refused",
     "variant": "default",
-    "ms": 369,
+    "ms": 473,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -3267,7 +3267,7 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240365,
+     "ms": 240410,
      "ok": true
     },
     "again": {
@@ -3284,11 +3284,11 @@
       "timeout": 2000
      }
     },
-    "ms": 2358,
+    "ms": 2477,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 114,
+     "ms": 102,
      "ok": true
     }
    },
@@ -3301,11 +3301,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240356,
+     "ms": 240402,
      "ok": true
     },
     "again": {
-     "ms": 3,
+     "ms": 24,
      "ok": true
     }
    },
@@ -3313,7 +3313,7 @@
     "client": "amqplib",
     "case": "query",
     "variant": "default",
-    "ms": 178452,
+    "ms": 177981,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -3321,7 +3321,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 112,
+      "ms": 79,
       "ok": true
      }
     }
@@ -3333,15 +3333,15 @@
     "change": {
      "heartbeat": 1
     },
-    "ms": 2092,
+    "ms": 2139,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 0,
+     "ms": 3,
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 110,
+      "ms": 74,
       "ok": true
      }
     }
@@ -3355,7 +3355,7 @@
       "timeout": 2000
      }
     },
-    "ms": 178552,
+    "ms": 177852,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -3363,7 +3363,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 109,
+      "ms": 88,
       "ok": true
      }
     }
@@ -3378,7 +3378,7 @@
       "keepAliveDelay": 1000
      }
     },
-    "ms": 178399,
+    "ms": 178165,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -3386,7 +3386,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 90,
+      "ms": 83,
       "ok": true
      }
     }
@@ -3398,14 +3398,14 @@
     "change": {
      "confirm": false
     },
-    "ms": 21,
+    "ms": 9,
     "ok": true,
     "again": {
      "ms": 0,
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 92,
+      "ms": 67,
       "ok": true
      }
     }
@@ -3414,7 +3414,7 @@
     "client": "amqplib",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 178659,
+    "ms": 178299,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3425,9 +3425,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2002,
+    "ms": 2003,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "amqplib",
@@ -3436,7 +3436,7 @@
     "change": {
      "heartbeat": 1
     },
-    "ms": 1535,
+    "ms": 2191,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3444,7 +3444,7 @@
     "client": "amqplib",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 178216,
+    "ms": 177856,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3457,7 +3457,7 @@
     },
     "ms": 2003,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "amqp-connection-manager",
@@ -3474,7 +3474,7 @@
       "timeout": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2009,
     "ok": false,
     "error": "timeout"
    },
@@ -3484,11 +3484,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239937,
+     "ms": 239885,
      "ok": true
     },
     "again": {
-     "ms": 6,
+     "ms": 25,
      "ok": true
     }
    },
@@ -3501,7 +3501,7 @@
       "timeout": 2000
      }
     },
-    "ms": 2008,
+    "ms": 2002,
     "ok": false,
     "error": "timeout",
     "again": {
@@ -3522,11 +3522,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239930,
+     "ms": 239923,
      "ok": true
     },
     "again": {
-     "ms": 11,
+     "ms": 15,
      "ok": true
     }
    },
@@ -3534,11 +3534,11 @@
     "client": "amqp-connection-manager",
     "case": "query",
     "variant": "default",
-    "ms": 13706,
+    "ms": 13450,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 27,
+     "ms": 2,
      "ok": true
     }
    },
@@ -3555,7 +3555,7 @@
     "ok": false,
     "error": "timeout",
     "again": {
-     "ms": 42,
+     "ms": 12,
      "ok": true
     }
    },
@@ -3568,7 +3568,7 @@
       "heartbeatIntervalInSeconds": 1
      }
     },
-    "ms": 1475,
+    "ms": 2285,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -3587,11 +3587,11 @@
       }
      }
     },
-    "ms": 14059,
+    "ms": 13416,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 22,
+     "ms": 11,
      "ok": true
     }
    },
@@ -3599,7 +3599,7 @@
     "client": "amqp-connection-manager",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 13967,
+    "ms": 13637,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3612,7 +3612,7 @@
     },
     "ms": 2001,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "amqp-connection-manager",
@@ -3623,7 +3623,7 @@
       "heartbeatIntervalInSeconds": 1
      }
     },
-    "ms": 1858,
+    "ms": 1588,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3631,7 +3631,7 @@
     "client": "amqp-connection-manager",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 13637,
+    "ms": 12932,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3642,15 +3642,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "kafkajs",
     "case": "refused",
     "variant": "default",
-    "ms": 8737,
+    "ms": 7586,
     "ok": false,
     "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -3665,7 +3665,7 @@
       }
      }
     },
-    "ms": 29,
+    "ms": 51,
     "ok": false,
     "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -3673,15 +3673,15 @@
     "client": "kafkajs",
     "case": "connect",
     "variant": "default",
-    "ms": 37991,
+    "ms": 43582,
     "ok": false,
     "error": "Broker not connected",
     "again": {
-     "ms": 9101,
+     "ms": 8357,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 24,
+      "ms": 12,
       "ok": true
      }
     }
@@ -3698,15 +3698,15 @@
       }
      }
     },
-    "ms": 2138,
+    "ms": 2154,
     "ok": false,
     "error": "Request ApiVersions(key: 18, version: 2) timed out",
     "again": {
-     "ms": 2,
+     "ms": 24,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 69,
+      "ms": 33,
       "ok": true
      }
     }
@@ -3720,15 +3720,15 @@
       "connectionTimeout": 2000
      }
     },
-    "ms": 40072,
+    "ms": 38141,
     "ok": false,
     "error": "Broker not connected",
     "again": {
-     "ms": 7014,
+     "ms": 10727,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 24,
+      "ms": 12,
       "ok": true
      }
     }
@@ -3742,15 +3742,15 @@
       "requestTimeout": 2000
      }
     },
-    "ms": 11659,
+    "ms": 12412,
     "ok": false,
     "error": "Broker not connected",
     "again": {
-     "ms": 10853,
+     "ms": 11564,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 24,
+      "ms": 13,
       "ok": true
      }
     }
@@ -3766,15 +3766,15 @@
       }
      }
     },
-    "ms": 30103,
+    "ms": 30080,
     "ok": false,
     "error": "Request ApiVersions(key: 18, version: 2) timed out",
     "again": {
-     "ms": 27,
+     "ms": 36,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 108,
+      "ms": 31,
       "ok": true
      }
     }
@@ -3783,11 +3783,11 @@
     "client": "kafkajs",
     "case": "query",
     "variant": "default",
-    "ms": 189672,
+    "ms": 196286,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 54,
+     "ms": 23,
      "ok": true
     }
    },
@@ -3803,11 +3803,11 @@
       }
      }
     },
-    "ms": 2048,
+    "ms": 2079,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 69,
+     "ms": 18,
      "ok": true
     }
    },
@@ -3820,11 +3820,11 @@
       "connectionTimeout": 2000
      }
     },
-    "ms": 188856,
+    "ms": 191612,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 28,
+     "ms": 11,
      "ok": true
     }
    },
@@ -3837,11 +3837,11 @@
       "requestTimeout": 2000
      }
     },
-    "ms": 19971,
+    "ms": 25970,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 30,
+     "ms": 19,
      "ok": true
     }
    },
@@ -3856,11 +3856,11 @@
       }
      }
     },
-    "ms": 30098,
+    "ms": 30043,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 38,
+     "ms": 44,
      "ok": true
     }
    },
@@ -3873,11 +3873,11 @@
       "timeout": 2000
      }
     },
-    "ms": 192531,
+    "ms": 189291,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 35,
+     "ms": 7,
      "ok": true
     }
    },
@@ -3893,7 +3893,7 @@
     "ms": 1,
     "ok": true,
     "again": {
-     "ms": 66,
+     "ms": 1,
      "ok": true
     }
    },
@@ -3903,13 +3903,13 @@
     "variant": "default",
     "ms": 1,
     "ok": true,
-    "exitMs": 29
+    "exitMs": 27
    },
    {
     "client": "kafkajs",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 29590,
+    "ms": 29603,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -3922,13 +3922,13 @@
     },
     "ms": 2000,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "refused",
     "variant": "default",
-    "ms": 80770,
+    "ms": 80656,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -3946,7 +3946,7 @@
       }
      }
     },
-    "ms": 3082,
+    "ms": 3045,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -3963,7 +3963,7 @@
       }
      }
     },
-    "ms": 12029,
+    "ms": 12055,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -3971,7 +3971,7 @@
     "client": "@confluentinc/kafka-javascript",
     "case": "connect",
     "variant": "default",
-    "ms": 81157,
+    "ms": 81171,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -3979,7 +3979,7 @@
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 180,
+      "ms": 170,
       "ok": true
      }
     }
@@ -3998,7 +3998,7 @@
       }
      }
     },
-    "ms": 3060,
+    "ms": 3086,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -4006,7 +4006,7 @@
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 174,
+      "ms": 55,
       "ok": true
      }
     }
@@ -4022,7 +4022,7 @@
       }
      }
     },
-    "ms": 80148,
+    "ms": 81572,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -4030,7 +4030,7 @@
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 181,
+      "ms": 183,
       "ok": true
      }
     }
@@ -4046,15 +4046,15 @@
       }
      }
     },
-    "ms": 26481,
+    "ms": 26777,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
-     "ms": 25,
+     "ms": 0,
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 177,
+      "ms": 180,
       "ok": true
      }
     }
@@ -4072,7 +4072,7 @@
       }
      }
     },
-    "ms": 12071,
+    "ms": 12077,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -4080,7 +4080,7 @@
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 80,
+      "ms": 177,
       "ok": true
      }
     }
@@ -4091,11 +4091,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240921,
+     "ms": 240830,
      "ok": true
     },
     "again": {
-     "ms": 42,
+     "ms": 11,
      "ok": true
     }
    },
@@ -4108,11 +4108,11 @@
       "delivery.timeout.ms": 2000
      }
     },
-    "ms": 2251,
+    "ms": 2916,
     "ok": false,
     "error": "-192: Local: Message timed out",
     "again": {
-     "ms": 22,
+     "ms": 11,
      "ok": true
     }
    },
@@ -4129,11 +4129,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 241919,
+     "ms": 240956,
      "ok": true
     },
     "again": {
-     "ms": 16,
+     "ms": 31,
      "ok": true
     }
    },
@@ -4150,11 +4150,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240926,
+     "ms": 240494,
      "ok": true
     },
     "again": {
-     "ms": 42,
+     "ms": 45,
      "ok": true
     }
    },
@@ -4171,11 +4171,11 @@
       }
      }
     },
-    "ms": 30389,
+    "ms": 31003,
     "ok": false,
     "error": "-192: Local: Message timed out",
     "again": {
-     "ms": 25,
+     "ms": 23,
      "ok": true
     }
    },
@@ -4183,15 +4183,15 @@
     "client": "@confluentinc/kafka-javascript",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 85,
+    "ms": 23,
     "ok": true,
-    "exitMs": 29
+    "exitMs": 74
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 5011,
+    "ms": 5012,
     "ok": true,
     "exitMs": 4
    },
@@ -4202,9 +4202,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3004
+    "exitMs": 3009
    },
    {
     "client": "pg",
@@ -4216,35 +4216,35 @@
     "client": "pg",
     "case": "restart",
     "variant": "fix",
-    "ms": 11,
+    "ms": 10,
     "ok": true
    },
    {
     "client": "postgres",
     "case": "restart",
     "variant": "default",
-    "ms": 8,
+    "ms": 12,
     "ok": true
    },
    {
     "client": "mysql2",
     "case": "restart",
     "variant": "default",
-    "ms": 7,
+    "ms": 8,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "default",
-    "ms": 7,
+    "ms": 13,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "fix",
-    "ms": 4,
+    "ms": 0,
     "ok": true
    },
    {
@@ -4257,14 +4257,14 @@
     "client": "redis",
     "case": "restart",
     "variant": "fix",
-    "ms": 2,
+    "ms": 8,
     "ok": true
    },
    {
     "client": "mongodb",
     "case": "restart",
     "variant": "default",
-    "ms": 8,
+    "ms": 17,
     "ok": true
    },
    {
@@ -4281,7 +4281,7 @@
     "ok": false,
     "error": "Channel closed",
     "fresh": {
-     "ms": 61,
+     "ms": 55,
      "ok": true
     }
    },
@@ -4296,21 +4296,21 @@
     "client": "amqp-connection-manager",
     "case": "restart",
     "variant": "fix",
-    "ms": 5,
+    "ms": 9,
     "ok": true
    },
    {
     "client": "kafkajs",
     "case": "restart",
     "variant": "default",
-    "ms": 16,
+    "ms": 19,
     "ok": true
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "restart",
     "variant": "default",
-    "ms": 14,
+    "ms": 12,
     "ok": true
    }
   ],
@@ -4319,33 +4319,33 @@
     "client": "pg",
     "case": "control",
     "variant": "default",
-    "ms": 2,
+    "ms": 0,
     "ok": true,
-    "exitMs": 15
+    "exitMs": 23
    },
    {
     "client": "postgres",
     "case": "control",
     "variant": "default",
-    "ms": 4,
+    "ms": 6,
     "ok": true,
-    "exitMs": 8
+    "exitMs": 23
    },
    {
     "client": "mysql2",
     "case": "control",
     "variant": "default",
-    "ms": 0,
+    "ms": 1,
     "ok": true,
-    "exitMs": 11
+    "exitMs": 27
    },
    {
     "client": "ioredis",
     "case": "control",
     "variant": "default",
-    "ms": 4,
+    "ms": 6,
     "ok": true,
-    "exitMs": 6
+    "exitMs": 25
    },
    {
     "client": "redis",
@@ -4353,39 +4353,39 @@
     "variant": "default",
     "ms": 1,
     "ok": true,
-    "exitMs": 14
+    "exitMs": 27
    },
    {
     "client": "mongodb",
     "case": "control",
     "variant": "default",
-    "ms": 7,
+    "ms": 8,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 20
    },
    {
     "client": "amqplib",
     "case": "control",
     "variant": "default",
-    "ms": 11,
+    "ms": 6,
     "ok": true,
-    "exitMs": 7
+    "exitMs": 17
    },
    {
     "client": "amqp-connection-manager",
     "case": "control",
     "variant": "default",
-    "ms": 12,
+    "ms": 19,
     "ok": true,
-    "exitMs": 5
+    "exitMs": 8
    },
    {
     "client": "kafkajs",
     "case": "control",
     "variant": "default",
-    "ms": 1,
+    "ms": 2,
     "ok": true,
-    "exitMs": 5
+    "exitMs": 21
    },
    {
     "client": "@confluentinc/kafka-javascript",
@@ -4393,13 +4393,13 @@
     "variant": "default",
     "ms": 4,
     "ok": true,
-    "exitMs": 10
+    "exitMs": 15
    },
    {
     "client": "pg",
     "case": "refused",
     "variant": "default",
-    "ms": 55,
+    "ms": 46,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -4409,11 +4409,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239759,
+     "ms": 239586,
      "ok": true
     },
     "again": {
-     "ms": 6,
+     "ms": 1,
      "ok": true
     }
    },
@@ -4426,11 +4426,11 @@
       "connectionTimeoutMillis": 2000
      }
     },
-    "ms": 2031,
+    "ms": 2035,
     "ok": false,
     "error": "Connection terminated due to connection timeout",
     "again": {
-     "ms": 81,
+     "ms": 28,
      "ok": true
     }
    },
@@ -4440,11 +4440,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240091,
+     "ms": 240089,
      "ok": true
     },
     "again": {
-     "ms": 2,
+     "ms": 1,
      "ok": true
     }
    },
@@ -4457,11 +4457,11 @@
       "query_timeout": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2003,
     "ok": false,
     "error": "Query read timeout",
     "again": {
-     "ms": 37,
+     "ms": 21,
      "ok": true
     }
    },
@@ -4476,11 +4476,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240090,
+     "ms": 240093,
      "ok": true
     },
     "again": {
-     "ms": 18,
+     "ms": 6,
      "ok": true
     }
    },
@@ -4499,7 +4499,7 @@
      "ok": true
     },
     "again": {
-     "ms": 25,
+     "ms": 17,
      "ok": true
     }
    },
@@ -4520,7 +4520,7 @@
     },
     "ms": 0,
     "ok": true,
-    "exitMs": 100
+    "exitMs": 62
    },
    {
     "client": "pg",
@@ -4533,7 +4533,7 @@
     },
     "ms": 0,
     "ok": true,
-    "exitMs": 98
+    "exitMs": 100
    },
    {
     "client": "pg",
@@ -4550,13 +4550,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 2
+    "exitMs": 3
    },
    {
     "client": "postgres",
     "case": "refused",
     "variant": "default",
-    "ms": 36,
+    "ms": 47,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -4564,11 +4564,11 @@
     "client": "postgres",
     "case": "connect",
     "variant": "default",
-    "ms": 30016,
+    "ms": 30050,
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 57,
+     "ms": 83,
      "ok": true
     }
    },
@@ -4581,11 +4581,11 @@
       "connect_timeout": 2
      }
     },
-    "ms": 2023,
+    "ms": 2031,
     "ok": false,
     "error": "write CONNECT_TIMEOUT 127.0.0.1:5432",
     "again": {
-     "ms": 78,
+     "ms": 30,
      "ok": true
     }
    },
@@ -4595,11 +4595,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240062,
+     "ms": 240020,
      "ok": true
     },
     "again": {
-     "ms": 32,
+     "ms": 14,
      "ok": true
     }
    },
@@ -4612,11 +4612,11 @@
       "query_timeout": 2
      }
     },
-    "ms": 7005,
+    "ms": 7004,
     "ok": false,
     "error": "QUERY_TIMEOUT: The query did not finish within query_timeout (2 seconds)",
     "again": {
-     "ms": 44,
+     "ms": 56,
      "ok": true
     }
    },
@@ -4633,11 +4633,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240073,
+     "ms": 240084,
      "ok": true
     },
     "again": {
-     "ms": 28,
+     "ms": 6,
      "ok": true
     }
    },
@@ -4656,7 +4656,7 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 6
    },
    {
     "client": "postgres",
@@ -4671,15 +4671,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "mysql2",
     "case": "refused",
     "variant": "default",
-    "ms": 32,
+    "ms": 15,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -4687,11 +4687,11 @@
     "client": "mysql2",
     "case": "connect",
     "variant": "default",
-    "ms": 10033,
+    "ms": 10032,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 82,
+     "ms": 115,
      "ok": true
     }
    },
@@ -4704,11 +4704,11 @@
       "connectTimeout": 2000
      }
     },
-    "ms": 2027,
+    "ms": 2028,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 75,
+     "ms": 121,
      "ok": true
     }
    },
@@ -4718,7 +4718,7 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240108,
+     "ms": 240125,
      "ok": true
     },
     "again": {
@@ -4735,11 +4735,11 @@
       "timeout": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2003,
     "ok": false,
     "error": "PROTOCOL_SEQUENCE_TIMEOUT: Query inactivity timeout",
     "again": {
-     "ms": 26,
+     "ms": 13,
      "ok": true
     }
    },
@@ -4754,11 +4754,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240118,
+     "ms": 240121,
      "ok": true
     },
     "again": {
-     "ms": 17,
+     "ms": 13,
      "ok": true
     }
    },
@@ -4766,7 +4766,7 @@
     "client": "mysql2",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 0,
+    "ms": 1,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -4777,9 +4777,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 1,
+    "ms": 40,
     "ok": true,
-    "exitMs": 144
+    "exitMs": 75
    },
    {
     "client": "mysql2",
@@ -4796,13 +4796,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "ioredis",
     "case": "refused",
     "variant": "default",
-    "ms": 74023,
+    "ms": 73439,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 20). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -4815,7 +4815,7 @@
       "maxRetriesPerRequest": 1
      }
     },
-    "ms": 179,
+    "ms": 191,
     "ok": false,
     "error": "Reached the max retries per request limit (which is 1). Refer to \"maxRetriesPerRequest\" option for details."
    },
@@ -4825,11 +4825,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239508,
+     "ms": 239383,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 7,
      "ok": true
     }
    },
@@ -4846,7 +4846,7 @@
     "ok": false,
     "error": "Command timed out",
     "again": {
-     "ms": 0,
+     "ms": 1,
      "ok": true
     }
    },
@@ -4861,11 +4861,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239532,
+     "ms": 239442,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 1,
      "ok": true
     }
    },
@@ -4875,11 +4875,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240127,
+     "ms": 240103,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 0,
      "ok": true
     }
    },
@@ -4892,11 +4892,11 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2001,
+    "ms": 2006,
     "ok": false,
     "error": "Command timed out",
     "again": {
-     "ms": 17,
+     "ms": 11,
      "ok": true
     }
    },
@@ -4911,11 +4911,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240115,
+     "ms": 240102,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 0,
      "ok": true
     }
    },
@@ -4930,11 +4930,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240152,
+     "ms": 240135,
      "ok": true
     },
     "again": {
-     "ms": 10,
+     "ms": 6,
      "ok": true
     }
    },
@@ -4949,11 +4949,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 241352,
+     "ms": 241131,
      "ok": true
     },
     "again": {
-     "ms": 0,
+     "ms": 10,
      "ok": true
     }
    },
@@ -4970,9 +4970,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2013,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "ioredis",
@@ -4983,7 +4983,7 @@
       "commandTimeout": 2000
      }
     },
-    "ms": 2008,
+    "ms": 2002,
     "ok": false,
     "error": "Command timed out",
     "stillRunningMs": 10000
@@ -4997,10 +4997,10 @@
       "socketTimeout": 2000
      }
     },
-    "ms": 2005,
+    "ms": 2007,
     "ok": false,
     "error": "Connection is closed.",
-    "exitMs": 4
+    "exitMs": 7
    },
    {
     "client": "ioredis",
@@ -5017,7 +5017,7 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "ioredis",
@@ -5028,10 +5028,10 @@
       "socketTimeout": 2000
      }
     },
-    "ms": 1497,
+    "ms": 1501,
     "ok": false,
     "error": "Connection is closed.",
-    "exitMs": 4
+    "exitMs": 6
    },
    {
     "client": "redis",
@@ -5046,7 +5046,7 @@
     "change": {
      "awaitConnect": false
     },
-    "ms": 5004,
+    "ms": 5003,
     "ok": false,
     "error": "Command timed out after 5000ms waiting to be sent"
    },
@@ -5056,11 +5056,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239228,
+     "ms": 238936,
      "ok": true
     },
     "again": {
-     "ms": 4,
+     "ms": 10,
      "ok": true
     }
    },
@@ -5081,7 +5081,7 @@
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 31,
+     "ms": 14,
      "ok": true
     }
    },
@@ -5098,11 +5098,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239335,
+     "ms": 239003,
      "ok": true
     },
     "again": {
-     "ms": 22,
+     "ms": 10,
      "ok": true
     }
    },
@@ -5112,11 +5112,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240134,
+     "ms": 240159,
      "ok": true
     },
     "again": {
-     "ms": 36,
+     "ms": 13,
      "ok": true
     }
    },
@@ -5136,7 +5136,7 @@
     "ok": false,
     "error": "Command timed out after 2000ms waiting for a reply; it may have been executed",
     "again": {
-     "ms": 30,
+     "ms": 11,
      "ok": true
     }
    },
@@ -5153,11 +5153,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240150,
+     "ms": 240151,
      "ok": true
     },
     "again": {
-     "ms": 21,
+     "ms": 15,
      "ok": true
     }
    },
@@ -5167,7 +5167,7 @@
     "variant": "default",
     "ms": 1,
     "ok": true,
-    "exitMs": 38
+    "exitMs": 142
    },
    {
     "client": "redis",
@@ -5184,13 +5184,13 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 4
+    "exitMs": 6
    },
    {
     "client": "mongodb",
     "case": "refused",
     "variant": "default",
-    "ms": 30033,
+    "ms": 30023,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -5203,7 +5203,7 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2041,
+    "ms": 2023,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -5211,15 +5211,15 @@
     "client": "mongodb",
     "case": "connect",
     "variant": "default",
-    "ms": 30024,
+    "ms": 30030,
     "ok": false,
     "error": "Server selection timed out after 30000 ms",
     "again": {
-     "ms": 63,
+     "ms": 37,
      "ok": false,
      "error": "Topology is closed",
      "fresh": {
-      "ms": 27,
+      "ms": 71,
       "ok": true
      }
     }
@@ -5234,11 +5234,11 @@
      },
      "awaitConnect": true
     },
-    "ms": 2015,
+    "ms": 2014,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 82,
+     "ms": 117,
      "ok": true
     }
    },
@@ -5251,15 +5251,15 @@
       "serverSelectionTimeoutMS": 2000
      }
     },
-    "ms": 2018,
+    "ms": 2040,
     "ok": false,
     "error": "Server selection timed out after 2000 ms",
     "again": {
-     "ms": 32,
+     "ms": 13,
      "ok": false,
      "error": "Topology is closed",
      "fresh": {
-      "ms": 38,
+      "ms": 73,
       "ok": true
      }
     }
@@ -5268,11 +5268,11 @@
     "client": "mongodb",
     "case": "query",
     "variant": "default",
-    "ms": 69752,
+    "ms": 70034,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 51,
+     "ms": 53,
      "ok": true
     }
    },
@@ -5285,11 +5285,11 @@
       "signalMs": 2000
      }
     },
-    "ms": 2002,
+    "ms": 2001,
     "ok": false,
     "error": "Timed out during socket read (undefinedms)",
     "again": {
-     "ms": 14,
+     "ms": 79,
      "ok": true
     }
    },
@@ -5302,11 +5302,11 @@
       "socketTimeoutMS": 2000
      }
     },
-    "ms": 62042,
+    "ms": 62119,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 62,
+     "ms": 74,
      "ok": true
     }
    },
@@ -5320,11 +5320,11 @@
       "connectTimeoutMS": 2000
      }
     },
-    "ms": 6409,
+    "ms": 6153,
     "ok": false,
     "error": "connection 3 to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 31,
+     "ms": 23,
      "ok": true
     }
    },
@@ -5337,11 +5337,11 @@
       "timeoutMS": 2000
      }
     },
-    "ms": 69863,
+    "ms": 69827,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 61,
+     "ms": 20,
      "ok": true
     }
    },
@@ -5354,11 +5354,11 @@
       "maxTimeMS": 2000
      }
     },
-    "ms": 69519,
+    "ms": 70034,
     "ok": false,
     "error": "connection <monitor> to 127.0.0.1:27017 timed out",
     "again": {
-     "ms": 63,
+     "ms": 32,
      "ok": true
     }
    },
@@ -5366,15 +5366,15 @@
     "client": "mongodb",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 3,
+    "ms": 43,
     "ok": true,
-    "exitMs": 146
+    "exitMs": 194
    },
    {
     "client": "mongodb",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 90413,
+    "ms": 90403,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5387,13 +5387,13 @@
     },
     "ms": 2001,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "amqplib",
     "case": "refused",
     "variant": "default",
-    "ms": 411,
+    "ms": 402,
     "ok": false,
     "error": "connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -5403,11 +5403,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240318,
+     "ms": 240317,
      "ok": true
     },
     "again": {
-     "ms": 10,
+     "ms": 13,
      "ok": true
     }
    },
@@ -5420,11 +5420,11 @@
       "timeout": 2000
      }
     },
-    "ms": 2108,
+    "ms": 2409,
     "ok": false,
     "error": "connect ETIMEDOUT",
     "again": {
-     "ms": 113,
+     "ms": 86,
      "ok": true
     }
    },
@@ -5437,11 +5437,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240273,
+     "ms": 240301,
      "ok": true
     },
     "again": {
-     "ms": 1,
+     "ms": 4,
      "ok": true
     }
    },
@@ -5449,7 +5449,7 @@
     "client": "amqplib",
     "case": "query",
     "variant": "default",
-    "ms": 178276,
+    "ms": 178249,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -5457,7 +5457,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 83,
+      "ms": 91,
       "ok": true
      }
     }
@@ -5469,15 +5469,15 @@
     "change": {
      "heartbeat": 1
     },
-    "ms": 2205,
+    "ms": 1903,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 1,
+     "ms": 0,
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 78,
+      "ms": 63,
       "ok": true
      }
     }
@@ -5491,7 +5491,7 @@
       "timeout": 2000
      }
     },
-    "ms": 178268,
+    "ms": 178015,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -5499,7 +5499,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 89,
+      "ms": 97,
       "ok": true
      }
     }
@@ -5514,7 +5514,7 @@
       "keepAliveDelay": 1000
      }
     },
-    "ms": 178313,
+    "ms": 178174,
     "ok": false,
     "error": "channel closed",
     "again": {
@@ -5522,7 +5522,7 @@
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 113,
+      "ms": 94,
       "ok": true
      }
     }
@@ -5534,14 +5534,14 @@
     "change": {
      "confirm": false
     },
-    "ms": 0,
+    "ms": 18,
     "ok": true,
     "again": {
-     "ms": 0,
+     "ms": 11,
      "ok": false,
      "error": "Channel closed",
      "fresh": {
-      "ms": 80,
+      "ms": 91,
       "ok": true
      }
     }
@@ -5550,7 +5550,7 @@
     "client": "amqplib",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 178419,
+    "ms": 178424,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5561,9 +5561,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2023,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 5
    },
    {
     "client": "amqplib",
@@ -5572,7 +5572,7 @@
     "change": {
      "heartbeat": 1
     },
-    "ms": 1595,
+    "ms": 2106,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5580,7 +5580,7 @@
     "client": "amqplib",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 177783,
+    "ms": 177606,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5593,7 +5593,7 @@
     },
     "ms": 2002,
     "ok": true,
-    "exitMs": 2
+    "exitMs": 4
    },
    {
     "client": "amqp-connection-manager",
@@ -5610,7 +5610,7 @@
       "timeout": 2000
      }
     },
-    "ms": 2001,
+    "ms": 2010,
     "ok": false,
     "error": "timeout"
    },
@@ -5620,11 +5620,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239867,
+     "ms": 239842,
      "ok": true
     },
     "again": {
-     "ms": 26,
+     "ms": 12,
      "ok": true
     }
    },
@@ -5637,11 +5637,11 @@
       "timeout": 2000
      }
     },
-    "ms": 2003,
+    "ms": 2002,
     "ok": false,
     "error": "timeout",
     "again": {
-     "ms": 25,
+     "ms": 47,
      "ok": true
     }
    },
@@ -5658,11 +5658,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 239818,
+     "ms": 239802,
      "ok": true
     },
     "again": {
-     "ms": 11,
+     "ms": 14,
      "ok": true
     }
    },
@@ -5670,11 +5670,11 @@
     "client": "amqp-connection-manager",
     "case": "query",
     "variant": "default",
-    "ms": 13653,
+    "ms": 13193,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 1,
+     "ms": 44,
      "ok": true
     }
    },
@@ -5691,7 +5691,7 @@
     "ok": false,
     "error": "timeout",
     "again": {
-     "ms": 21,
+     "ms": 40,
      "ok": true
     }
    },
@@ -5704,11 +5704,11 @@
       "heartbeatIntervalInSeconds": 1
      }
     },
-    "ms": 1799,
+    "ms": 1726,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 22,
+     "ms": 8,
      "ok": true
     }
    },
@@ -5723,11 +5723,11 @@
       }
      }
     },
-    "ms": 13754,
+    "ms": 13597,
     "ok": false,
     "error": "channel closed",
     "again": {
-     "ms": 17,
+     "ms": 1,
      "ok": true
     }
    },
@@ -5735,7 +5735,7 @@
     "client": "amqp-connection-manager",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 13777,
+    "ms": 13739,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5748,7 +5748,7 @@
     },
     "ms": 2000,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 6
    },
    {
     "client": "amqp-connection-manager",
@@ -5759,7 +5759,7 @@
       "heartbeatIntervalInSeconds": 1
      }
     },
-    "ms": 1913,
+    "ms": 1663,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5767,7 +5767,7 @@
     "client": "amqp-connection-manager",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 13408,
+    "ms": 13245,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -5778,15 +5778,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "kafkajs",
     "case": "refused",
     "variant": "default",
-    "ms": 10838,
+    "ms": 7493,
     "ok": false,
     "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -5801,7 +5801,7 @@
       }
      }
     },
-    "ms": 34,
+    "ms": 50,
     "ok": false,
     "error": "Connection error: connect ECONNREFUSED 127.0.0.1:1"
    },
@@ -5809,15 +5809,15 @@
     "client": "kafkajs",
     "case": "connect",
     "variant": "default",
-    "ms": 41176,
+    "ms": 39401,
     "ok": false,
     "error": "Broker not connected",
     "again": {
-     "ms": 11394,
+     "ms": 11364,
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 15,
+      "ms": 13,
       "ok": true
      }
     }
@@ -5834,7 +5834,75 @@
       }
      }
     },
-    "ms": 2146,
+    "ms": 2142,
+    "ok": false,
+    "error": "Request ApiVersions(key: 18, version: 2) timed out",
+    "again": {
+     "ms": 15,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 47,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "connectionTimeout": 2000
+     }
+    },
+    "ms": 39119,
+    "ok": false,
+    "error": "Broker not connected",
+    "again": {
+     "ms": 6980,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 12,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "requestTimeout": 2000
+     }
+    },
+    "ms": 10408,
+    "ok": false,
+    "error": "Broker not connected",
+    "again": {
+     "ms": 8894,
+     "ok": false,
+     "error": "Broker not connected",
+     "fresh": {
+      "ms": 12,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "kafkajs",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "retry": {
+       "retries": 0
+      }
+     }
+    },
+    "ms": 30064,
     "ok": false,
     "error": "Request ApiVersions(key: 18, version: 2) timed out",
     "again": {
@@ -5842,75 +5910,7 @@
      "ok": false,
      "error": "Broker not connected",
      "fresh": {
-      "ms": 86,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "connectionTimeout": 2000
-     }
-    },
-    "ms": 36389,
-    "ok": false,
-    "error": "Broker not connected",
-    "again": {
-     "ms": 8379,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 14,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "requestTimeout": 2000
-     }
-    },
-    "ms": 11761,
-    "ok": false,
-    "error": "Broker not connected",
-    "again": {
-     "ms": 12019,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 15,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "kafkajs",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "retry": {
-       "retries": 0
-      }
-     }
-    },
-    "ms": 30100,
-    "ok": false,
-    "error": "Request ApiVersions(key: 18, version: 2) timed out",
-    "again": {
-     "ms": 17,
-     "ok": false,
-     "error": "Broker not connected",
-     "fresh": {
-      "ms": 65,
+      "ms": 83,
       "ok": true
      }
     }
@@ -5919,11 +5919,11 @@
     "client": "kafkajs",
     "case": "query",
     "variant": "default",
-    "ms": 188696,
+    "ms": 187413,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 18,
+     "ms": 12,
      "ok": true
     }
    },
@@ -5939,11 +5939,11 @@
       }
      }
     },
-    "ms": 2073,
+    "ms": 2052,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 44,
+     "ms": 22,
      "ok": true
     }
    },
@@ -5956,11 +5956,11 @@
       "connectionTimeout": 2000
      }
     },
-    "ms": 187209,
+    "ms": 189674,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 11,
+     "ms": 14,
      "ok": true
     }
    },
@@ -5973,11 +5973,11 @@
       "requestTimeout": 2000
      }
     },
-    "ms": 17835,
+    "ms": 21870,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 27,
+     "ms": 14,
      "ok": true
     }
    },
@@ -5992,11 +5992,11 @@
       }
      }
     },
-    "ms": 30006,
+    "ms": 30070,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 18,
+     "ms": 7,
      "ok": true
     }
    },
@@ -6009,11 +6009,11 @@
       "timeout": 2000
      }
     },
-    "ms": 190619,
+    "ms": 189372,
     "ok": false,
     "error": "Request Produce(key: 0, version: 7) timed out",
     "again": {
-     "ms": 16,
+     "ms": 8,
      "ok": true
     }
    },
@@ -6037,15 +6037,15 @@
     "client": "kafkajs",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 1,
+    "ms": 9,
     "ok": true,
-    "exitMs": 110
+    "exitMs": 134
    },
    {
     "client": "kafkajs",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 29575,
+    "ms": 29549,
     "ok": true,
     "stillRunningMs": 10000
    },
@@ -6056,15 +6056,15 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2000,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "refused",
     "variant": "default",
-    "ms": 81845,
+    "ms": 80766,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -6082,7 +6082,7 @@
       }
      }
     },
-    "ms": 3107,
+    "ms": 3074,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -6099,7 +6099,7 @@
       }
      }
     },
-    "ms": 12062,
+    "ms": 12067,
     "ok": false,
     "error": "-195: broker transport failure"
    },
@@ -6107,82 +6107,7 @@
     "client": "@confluentinc/kafka-javascript",
     "case": "connect",
     "variant": "default",
-    "ms": 80116,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 71,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "fix",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "authenticationTimeout": 1000,
-       "retry": {
-        "retries": 0
-       }
-      }
-     }
-    },
-    "ms": 3055,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 180,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "requestTimeout": 2000
-      }
-     }
-    },
-    "ms": 81589,
-    "ok": false,
-    "error": "-195: broker transport failure",
-    "again": {
-     "ms": 0,
-     "ok": false,
-     "error": "-172: Connect has already been called elsewhere.",
-     "fresh": {
-      "ms": 28,
-      "ok": true
-     }
-    }
-   },
-   {
-    "client": "@confluentinc/kafka-javascript",
-    "case": "connect",
-    "variant": "tried",
-    "change": {
-     "options": {
-      "kafkaJS": {
-       "authenticationTimeout": 1000
-      }
-     }
-    },
-    "ms": 26998,
+    "ms": 80950,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -6198,6 +6123,81 @@
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "connect",
+    "variant": "fix",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "authenticationTimeout": 1000,
+       "retry": {
+        "retries": 0
+       }
+      }
+     }
+    },
+    "ms": 3097,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 38,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "requestTimeout": 2000
+      }
+     }
+    },
+    "ms": 81799,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 165,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
+    "variant": "tried",
+    "change": {
+     "options": {
+      "kafkaJS": {
+       "authenticationTimeout": 1000
+      }
+     }
+    },
+    "ms": 28204,
+    "ok": false,
+    "error": "-195: broker transport failure",
+    "again": {
+     "ms": 0,
+     "ok": false,
+     "error": "-172: Connect has already been called elsewhere.",
+     "fresh": {
+      "ms": 45,
+      "ok": true
+     }
+    }
+   },
+   {
+    "client": "@confluentinc/kafka-javascript",
+    "case": "connect",
     "variant": "tried",
     "change": {
      "options": {
@@ -6208,7 +6208,7 @@
       }
      }
     },
-    "ms": 12072,
+    "ms": 12074,
     "ok": false,
     "error": "-195: broker transport failure",
     "again": {
@@ -6216,7 +6216,7 @@
      "ok": false,
      "error": "-172: Connect has already been called elsewhere.",
      "fresh": {
-      "ms": 166,
+      "ms": 170,
       "ok": true
      }
     }
@@ -6227,11 +6227,11 @@
     "variant": "default",
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 240957,
+     "ms": 241100,
      "ok": true
     },
     "again": {
-     "ms": 20,
+     "ms": 9,
      "ok": true
     }
    },
@@ -6244,11 +6244,11 @@
       "delivery.timeout.ms": 2000
      }
     },
-    "ms": 2199,
+    "ms": 2275,
     "ok": false,
     "error": "-192: Local: Message timed out",
     "again": {
-     "ms": 17,
+     "ms": 19,
      "ok": true
     }
    },
@@ -6265,11 +6265,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 241304,
+     "ms": 241228,
      "ok": true
     },
     "again": {
-     "ms": 14,
+     "ms": 25,
      "ok": true
     }
    },
@@ -6286,11 +6286,11 @@
     },
     "waitingMs": 240000,
     "afterwards": {
-     "ms": 241274,
+     "ms": 241032,
      "ok": true
     },
     "again": {
-     "ms": 11,
+     "ms": 12,
      "ok": true
     }
    },
@@ -6307,11 +6307,11 @@
       }
      }
     },
-    "ms": 30392,
+    "ms": 30065,
     "ok": false,
     "error": "-192: Local: Message timed out",
     "again": {
-     "ms": 24,
+     "ms": 26,
      "ok": true
     }
    },
@@ -6319,17 +6319,17 @@
     "client": "@confluentinc/kafka-javascript",
     "case": "closeIdle",
     "variant": "default",
-    "ms": 61,
+    "ms": 88,
     "ok": true,
-    "exitMs": 55
+    "exitMs": 101
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "closeBusy",
     "variant": "default",
-    "ms": 5012,
+    "ms": 5007,
     "ok": true,
-    "exitMs": 3
+    "exitMs": 4
    },
    {
     "client": "@confluentinc/kafka-javascript",
@@ -6338,9 +6338,9 @@
     "change": {
      "limit": 2000
     },
-    "ms": 2001,
+    "ms": 2002,
     "ok": true,
-    "exitMs": 3006
+    "exitMs": 3015
    },
    {
     "client": "pg",
@@ -6352,35 +6352,35 @@
     "client": "pg",
     "case": "restart",
     "variant": "fix",
-    "ms": 12,
+    "ms": 6,
     "ok": true
    },
    {
     "client": "postgres",
     "case": "restart",
     "variant": "default",
-    "ms": 17,
+    "ms": 18,
     "ok": true
    },
    {
     "client": "mysql2",
     "case": "restart",
     "variant": "default",
-    "ms": 20,
+    "ms": 8,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "default",
-    "ms": 4,
+    "ms": 3,
     "ok": true
    },
    {
     "client": "ioredis",
     "case": "restart",
     "variant": "fix",
-    "ms": 3,
+    "ms": 1,
     "ok": true
    },
    {
@@ -6393,14 +6393,14 @@
     "client": "redis",
     "case": "restart",
     "variant": "fix",
-    "ms": 5,
+    "ms": 2,
     "ok": true
    },
    {
     "client": "mongodb",
     "case": "restart",
     "variant": "default",
-    "ms": 7,
+    "ms": 6,
     "ok": true
    },
    {
@@ -6413,11 +6413,11 @@
     "client": "amqplib",
     "case": "restart",
     "variant": "fix",
-    "ms": 1,
+    "ms": 0,
     "ok": false,
     "error": "Channel closed",
     "fresh": {
-     "ms": 56,
+     "ms": 55,
      "ok": true
     }
    },
@@ -6425,28 +6425,28 @@
     "client": "amqp-connection-manager",
     "case": "restart",
     "variant": "default",
-    "ms": 4,
+    "ms": 7,
     "ok": true
    },
    {
     "client": "amqp-connection-manager",
     "case": "restart",
     "variant": "fix",
-    "ms": 10,
+    "ms": 2,
     "ok": true
    },
    {
     "client": "kafkajs",
     "case": "restart",
     "variant": "default",
-    "ms": 11,
+    "ms": 19,
     "ok": true
    },
    {
     "client": "@confluentinc/kafka-javascript",
     "case": "restart",
     "variant": "default",
-    "ms": 18,
+    "ms": 11,
     "ok": true
    }
   ]
