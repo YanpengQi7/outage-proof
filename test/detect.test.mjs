@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidates, scanSource } from "../src/detect.mjs";
+import { candidates, scanSource, startCommand } from "../src/detect.mjs";
 
 /** Paths found in an app made of these files. */
 function scan(files) {
@@ -41,5 +41,13 @@ test("records the full paths that Fastify gives to its router", () => {
     const routes = JSON.stringify(fileURLToPath(new URL("../src/routes.cjs", import.meta.url)));
     writeFileSync(join(cwd, "app.cjs"), `const read = require(${routes})(); const Router = require("find-my-way"), r = new Router(); r.on("GET", "/v1/hits", {}, () => {}); r.on(["HEAD", "GET"], "/both", {}, () => {}); r.on("POST", "/v1/new", {}, () => {}); console.log(JSON.stringify(read()));`);
     assert.deepEqual(JSON.parse(execFileSync(process.execPath, [join(cwd, "app.cjs")], { encoding: "utf8" })), ["/v1/hits", "/both"]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+test("sends someone in the root of a monorepo to one app", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "outage-proof-start-")), start = pkg => { writeFileSync(join(cwd, "package.json"), JSON.stringify(pkg)); return () => startCommand(cwd); };
+  try {
+    assert.throws(start({ workspaces: ["packages/*"] }), /in the folder of one app/);
+    assert.throws(start({}), /Pass the start command/);
+    assert.equal(start({ workspaces: ["packages/*"], scripts: { start: "node api" } })(), "node api");
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

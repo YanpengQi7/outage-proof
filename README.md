@@ -62,6 +62,12 @@ If your app needs a specific start command or a login:
 npx outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
 ```
 
+A path can also hold a method and a JSON body. Such a request is sent many times and really changes data:
+
+```sh
+npx outage-proof --path 'POST /api/orders {"item":1}'
+```
+
 If your app opens several web servers, such as one for metrics, the one that listens on `$PORT` is tested, or else the first one. Use `--port 3000` to choose another.
 
 You need Node.js 22 or newer on macOS or Linux.
@@ -173,7 +179,7 @@ A script preloaded with `NODE_OPTIONS` sends the app's outgoing TCP connections 
 ## Limits
 
 - Node.js apps that serve HTTP only.
-- Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps, and at most eight endpoints are chosen, so check the list it prints. It sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
+- Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps, and at most eight endpoints are chosen, so check the list it prints. Unless you use `--path`, it sends only `GET` requests and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
 - Services reached through a Unix socket are not seen.
 - An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught without `--outage`.

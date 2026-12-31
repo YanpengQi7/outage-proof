@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { brief } from "./brief.mjs";
-import { startCommand } from "./detect.mjs";
+import { prestart, startCommand } from "./detect.mjs";
 import { copies, FAULTS, inspect, isLocal } from "./runner.mjs";
 import { opened, places, title, when } from "./words.mjs";
 
@@ -14,7 +14,8 @@ the app connects to, and reports what goes down. Run it again after a fix to com
 
 The copies use the real services in your app's settings. Never point it at production.
 
-  --path <path>      Test this path. Repeat for more. Default: found automatically
+  --path <path>      Test this path. Repeat for more. Default: found automatically.
+                     Can hold a method and a JSON body: 'POST /orders {"item":1}'
   --header <k: v>    Send this header, e.g. for authentication. Repeat for more
   --port <n>         Test the web server on this port, if the app opens several.
                      Default: the one that listens on $PORT, or else the first one
@@ -45,6 +46,7 @@ for (let i = 0; i < flags.length; i++) {
 const unknown = cli.faults?.split(",").filter(f => ![...FAULTS, "slow"].includes(f));
 if (unknown?.length) { console.error(`Unknown fault: ${unknown.join(", ")}. Use down, hang, stop or slow.`); process.exit(2); }
 for (const name of ["outage", "parallel", "port"]) if (cli[name] && !(Number(cli[name]) >= 1)) { console.error(`--${name} needs a number of at least 1.`); process.exit(2); }
+if (cli.header.some(h => !(h.indexOf(":") > 0))) { console.error('--header needs a name and a value, such as "authorization: Bearer ...".'); process.exit(2); }
 // Copies of the app run in their own process groups, so Ctrl+C does not reach them. Ending normally stops them.
 for (const [name, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(name, () => process.exit(128 + number));
 if (cli.help) { console.log(HELP); process.exit(0); }
@@ -84,8 +86,11 @@ else try {
     ...(cli.port && { webPort: Number(cli.port) }),
     ...(cli.parallel && { parallel: Math.floor(Number(cli.parallel)) }),
   };
+  const bad = config.probes?.find(p => !/^([A-Z]+ )?\//.test(p));
+  if (bad !== undefined) throw new Error(`A path must start with "/", such as /orders. This one does not: ${bad}`);
   doing = "starting the app and looking for endpoints";
   say(`${dim("start")}  ${config.start}`);
+  if (split < 0 && !file.start && prestart(cwd)) say(yellow("note   package.json has a prestart script, which is not run here. If the app needs it, run it first: npm run prestart"));
   const skipped = new Set();
   let done = 0, all = 0;
   const report = await inspect(config, event => {

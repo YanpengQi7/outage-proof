@@ -79,11 +79,20 @@ http.createServer(async (req, res) => { try { res.end(req.url === "/stock" ? awa
   assert.equal(ended.code, 2, ended.text);
   assert.match(ended.text, new RegExp(`exited \\(code 1\\)[^]*could not reach 127\\.0\\.0\\.1:${port}[^]*fetch failed`));
 }));
+test("sends the method and the body of a path, and says that a prestart script was not run", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { prestart: "node build.mjs", start: "node main.mjs" } }));
+  writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+http.createServer(async (req, res) => { let body = ""; for await (const c of req) body += c; try { if (req.method !== "POST" || JSON.parse(body).item !== 1) throw 0; await fetch(process.env.UPSTREAM); res.end(); } catch { res.statusCode = 503; res.end(); } }).listen(process.env.PORT);`);
+  const { code, text } = await run(["--faults", "down", "--path", 'POST /orders {"item":1}']);
+  assert.match(text, /prestart script, which is not run/);
+  assert.match(text, /POST \/orders \{"item":1\} 200 {2}uses 127/);
+  assert.equal(code, 0, text);
+}));
 test("prints its version", () => withApp(async run => {
   assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);
 }));
 test("refuses an unknown fault or number", () => withApp(async run => {
-  for (const [args, text] of [[["--faults", "dwon"], /Unknown fault: dwon/], [["--outage", "long"], /--outage needs a number/], [["--parallel", "0"], /--parallel needs a number/]]) {
+  for (const [args, text] of [[["--faults", "dwon"], /Unknown fault: dwon/], [["--outage", "long"], /--outage needs a number/], [["--parallel", "0"], /--parallel needs a number/], [["--path", "orders"], /must start with "\/".*orders/], [["--header", "secret"], /--header needs a name and a value, [^]*\.\n$/]]) {
     const { code, text: output } = await run(args);
     assert.equal(code, 2, output);
     assert.match(output, text);
