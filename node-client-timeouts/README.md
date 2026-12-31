@@ -370,7 +370,7 @@ process.on("SIGTERM", async () => {
 });
 ```
 
-`process.exit` matters too. A client can report that it is closed while its connection still keeps the process alive. With more than one thing to close, [bowout](https://github.com/YanpengQi7/bowout) shares one time limit between them.
+`process.exit` matters too. A client can report that it is closed while its connection still keeps the process alive. For `@confluentinc/kafka-javascript` consumers even `process.exit` hangs while the server is silent, and only `process.kill(process.pid, "SIGKILL")` ended the process. With more than one thing to close, [bowout](https://github.com/YanpengQi7/bowout) shares one time limit between them.
 
 ## Listen for errors
 
