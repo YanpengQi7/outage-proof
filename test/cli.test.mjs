@@ -198,6 +198,25 @@ http.createServer((_, res) => http.get(process.env.UPSTREAM, () => res.end("ok")
   await new Promise(r => setTimeout(r, 600));
   assert.deepEqual(readdirSync(join(cwd, "tmp")), []);
 }));
+test("says that the app went to the background, and ends it", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "start.mjs"), `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
+const app = spawn(process.execPath, ["main.mjs"], { detached: true, stdio: "ignore" }); writeFileSync("pid", String(app.pid)); app.unref();`);
+  const { code, text } = await run(["--", "node start.mjs"]), pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  assert.equal(code, 2, text);
+  assert.match(text, /the app went on in the background[^]*npx outage-proof -- node server\.js/);
+  for (let i = 0; i < 60; i++) { try { process.kill(pid, 0); } catch { return; } await new Promise(r => setTimeout(r, 50)); }
+  process.kill(pid, "SIGKILL");
+  assert.fail("The app is still running.");
+}));
+test("says when the app was not seen at all", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+await fetch(process.env.UPSTREAM);
+http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);`);
+  writeFileSync(join(cwd, "start.sh"), "NODE_OPTIONS= exec node main.mjs\n");
+  const unseen = await run(["--fresh", "--faults", "down", "--", "sh start.sh"]);
+  assert.match(unseen.text, /Nothing was tested[^]*started without outage-proof/);
+  assert.equal(unseen.code, 2, unseen.text);
+}));
 test("prints its version", () => withApp(async run => {
   assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);
 }));

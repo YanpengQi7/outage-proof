@@ -26,18 +26,27 @@ function install() {
 
   const readControl = () => {
     const before = control;
-    try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch { return; /* being rewritten */ }
+    try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); began = true; } catch (error) { if (began && error.code === "ENOENT") leave(); return; /* or being rewritten */ }
     for (const b of bridges) {
       const was = before[b.key] || "pass", now = modeOf(b.key);
       // Leaving "hang" resets connections, so held requests never reach the real service.
       if (was !== now && (now === "down" || was === "hang")) b.reset();
     }
   };
+  // The folder is deleted once the app has been stopped. A process that is still there went to the background, and nobody else would end it.
+  let began = false, leaving = false;
+  const leave = () => {
+    if (leaving) return;
+    leaving = true;
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), 1000).unref();
+    process.kill(process.pid, "SIGTERM");
+  };
   const modeOf = key => control[key] || "pass";
   const record = event => { try { fs.appendFileSync(eventFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, ...event })}\n`); } catch { /* run ended */ } };
   if (process.env.OUTAGE_PROOF_TRACE) require("./trace.cjs")(record);
   // A cluster or process manager replaces a crashed server, so the start command keeps running.
   process.on("exit", code => record({ type: "exit", code }));
+  record({ type: "start" });
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
   setInterval(readControl, 50).unref();

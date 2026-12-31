@@ -25,6 +25,15 @@ export const prestart = cwd => { const { scripts } = JSON.parse(readFileSync(joi
 /** Whether the app depends on a package with this in its name. */
 export const depends = (cwd, name) => { try { return Object.keys(JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).dependencies ?? {}).some(d => d.includes(name)); } catch { return false; } };
 
+/** Whether the start command, or a script that it runs, sets NODE_OPTIONS itself. */
+export function replacesNodeOptions(cwd, start) {
+  let scripts = {};
+  try { scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts ?? {}; } catch { /* the command says it all */ }
+  const runs = new Set([start]);
+  for (const text of runs) for (const [, name] of text.matchAll(/\b(?:npm|pnpm|yarn)\s+(?:run(?:-script)?\s+)?(?:-\S+\s+)*([\w:.-]+)/g)) if (typeof scripts[name] === "string") runs.add(scripts[name]);
+  return [...runs].some(text => /\bNODE_OPTIONS=/.test(text));
+}
+
 /** Calls use(source, route) for every source file of the app. */
 function eachFile(cwd, use) {
   let files = 0;

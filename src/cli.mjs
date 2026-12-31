@@ -130,7 +130,8 @@ try {
       else {
         const found = map.probes.some(p => p.healthy), guess = found ? undefined : map.tried.find(p => p.path.startsWith("/") && p.path !== "/" && ![404, 405].includes(p.status));
         say(`\n${yellow(`Nothing was tested: ${!found ? "no endpoint answered normally" : untested.length ? "none of these endpoints uses an external service" : "these endpoints did not make the app connect to an external service"}.`)}${found ? "" : `\nTried: ${list(map.tried.map(p => `${p.path} (${p.status ?? p.error})`))}`}`);
-        if (map.writes && !guess) say(`The app seems to accept ${list(map.writes, 3)}. Such a request can change data, so it is only sent if you ask for it,
+        if (found && !map.hooked) say(`The app's server started without outage-proof, so its connections were not seen. This happens when the start command sets NODE_OPTIONS, or runs something else than Node.js. Pass the command that starts the server itself, such as: npx outage-proof -- node server.js`);
+        else if (map.writes && !guess) say(`The app seems to accept ${list(map.writes, 3)}. Such a request can change data, so it is only sent if you ask for it,
 and then many times. Use a test database, and a body that the endpoint accepts:
 
   ${commandFor(`${map.writes[0]} {"item":1}`)}`);

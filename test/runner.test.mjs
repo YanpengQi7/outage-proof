@@ -239,6 +239,11 @@ test("reads the events of the app while it writes them", async () => {
   const { report } = await check(26630, true, ["/stock"], { start: "exec node habits.mjs", env: { HABIT: "write" }, faults: ["down"] });
   assert.deepEqual([report.scenarios.length, report.findings], [1, []]);
 });
+test("sees the connections of an app whose start command sets NODE_OPTIONS", async () => {
+  const { key, report } = await check(26640, true, ["/price", "/static"], { start: "NODE_OPTIONS=--no-warnings exec node app.mjs", faults: ["down"] });
+  assert.deepEqual(report.map.probes.map(p => p.dependencies), [[key], []]);
+  assert.equal(report.scenarios.length, 1);
+});
 test("shows what an app printed that opened its port and then ended", async () => {
   await assert.rejects(check(26590, true, undefined, { start: `exec node -e 'http.createServer().listen(process.env.PORT, () => setTimeout(() => { console.log("run the build first"); process.exit(1); }, 900))'` }), /opened a port and then exited \(code 1\)[^]*run the build first/);
 });

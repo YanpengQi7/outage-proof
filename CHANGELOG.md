@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test an app whose start script sets `NODE_OPTIONS`, such as `cross-env NODE_OPTIONS=--no-deprecation next start`. That removed the option which `outage-proof` needs, and the run ended with "Nothing was tested". When the app still starts without it, the run says so.
+- When the start command goes to the background, such as the one of NodeBB, say so, and end the app. It kept running, connected to the database.
 - Do not stop with `Expected ',' or '}' after property value in JSON` when the app writes an event at the moment when it is read.
 
 ## 0.5.0 (2026-12-31)

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidates, examples, scanComparisons, scanSource, scanWrites, startCommand, writeCandidates } from "../src/detect.mjs";
+import { candidates, examples, replacesNodeOptions, scanComparisons, scanSource, scanWrites, startCommand, writeCandidates } from "../src/detect.mjs";
 
 /** Paths found in an app made of these files. */
 function scan(files, find = scanSource) {
@@ -141,5 +141,12 @@ test("names the script to use when there is no start script", () => {
   try {
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "tsx src/index.ts" } }));
     assert.throws(() => startCommand(cwd), /npx outage-proof -- npm run dev$/);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+test("notices a start command that sets NODE_OPTIONS, also in a script that it runs", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "outage-proof-scan-"));
+  try {
+    writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { serve: "cross-env NODE_OPTIONS=--no-deprecation next start", all: "npm run serve", loop: "npm run loop", test: "NODE_OPTIONS=--experimental-vm-modules jest" } }));
+    for (const [start, expected] of [["NODE_OPTIONS='--a b' node x.js", true], ["npm run serve", true], ["yarn -s all", true], ["pnpm loop", false], ["node server.js", false], ["node test/serve.js", false]]) assert.equal(replacesNodeOptions(cwd, start), expected, start);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

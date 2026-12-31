@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { candidates, choose, freePorts, links, scanComparisons, scanSource, scanWrites, writeCandidates } from "./detect.mjs";
+import { candidates, choose, freePorts, links, replacesNodeOptions, scanComparisons, scanSource, scanWrites, writeCandidates } from "./detect.mjs";
 
 const HOOK = fileURLToPath(new URL("./hook.cjs", import.meta.url));
 export const FAULTS = ["down", "hang", "stop"];
@@ -61,15 +61,28 @@ const unreachable = events => {
 const finished = text => text.split("\n").slice(0, -1).filter(Boolean);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+/**
+ * A start script such as `NODE_OPTIONS=--max-old-space-size=4096 node server.js` replaces the option that loads the hook.
+ * This folder comes first in the PATH then. Its "node" runs the usual one with the hook as an argument.
+ */
+function wrapNode(dir, path) {
+  const node = path.split(delimiter).map(d => join(d, "node")).find(f => { try { accessSync(f, constants.X_OK); return true; } catch { return false; } }) ?? process.execPath;
+  const text = value => `'${value.replaceAll("'", "'\\''")}'`, bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nexec ${text(node)} --require ${text(HOOK)} "$@"\n`, { mode: 0o755 });
+  return bin + delimiter + path;
+}
+
 async function startApp(config) {
   const dir = mkdtempSync(join(tmpdir(), "outage-proof-"));
   const control = value => writeFileSync(join(dir, "control.json"), JSON.stringify(value));
   control({}); writeFileSync(join(dir, "events.jsonl"), "");
   const log = openSync(join(dir, "app.log"), "w");
+  // Last comes the folder of this Node.js, for a shell that has no other.
+  const path = [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter);
   const child = spawn(config.start.replaceAll("{port}", String(config.port)), {
     cwd: config.cwd, shell: true, detached: true, stdio: ["ignore", log, log],
-    // Last comes the folder of this Node.js, for a shell that has no other.
-    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port),
+    env: { ...process.env, PATH: replacesNodeOptions(config.cwd, config.start) ? wrapNode(dir, path) : path, PORT: String(config.port),
       // Copies with one PM2_HOME would all start their app in the first copy's pm2.
       PM2_HOME: join(dir, "pm2"), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.web && { OUTAGE_PROOF_WEB_PORT: String(config.web === "PORT" ? config.port : config.web) }), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
       NODE_OPTIONS: `${config.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(HOOK)}`.trim() },
@@ -110,7 +123,12 @@ async function startApp(config) {
     await app.stop();
     throw new Error(`${what} Start command: ${config.start}\n${missing}${log ? `\nLast output of the app:\n${log}` : "The app printed nothing."}`);
   };
+  const inBackground = async () => {
+    for (let i = 0; i < 20; i++) { if (app.events().some(e => e.type === "start" && alive(e.pid))) return true; await sleep(50); }
+    return false;
+  };
   for (;;) {
+    if (app.exited?.code === 0 && await inBackground()) await failed(`The start command ended, but the app went on in the background, where it cannot be tested. Pass one that stays in the foreground, such as: npx outage-proof -- node server.js.`);
     if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port.`);
     if (await new Promise(r => { const s = net.connect(config.port, "127.0.0.1", () => { s.destroy(); r(true); }); s.on("error", () => r(false)); })) break;
     if (Date.now() > deadline) await failed(`The app did not serve HTTP${config.webPort ? ` on port ${config.webPort}` : ""} within ${config.bootMs / 1000} seconds.${config.webPort && app.opened().length ? ` It opened port ${app.opened().join(", ")}.` : ""}`);
@@ -296,7 +314,7 @@ export async function discover(config, delayMs = 0) {
     }
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), unseen: [...new Set(app.events().filter(e => e.type === "unseen").map(e => e.service))], background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), hooked: app.events().some(e => e.type === "opened"), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), unseen: [...new Set(app.events().filter(e => e.type === "unseen").map(e => e.service))], background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 
