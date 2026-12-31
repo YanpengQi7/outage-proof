@@ -120,7 +120,7 @@ function install() {
   const movedFile = port => path.join(dir, `port-${port}`);
   const movedTo = port => { try { return Number(fs.readFileSync(movedFile(port), "utf8")) || undefined; } catch { /* not a port of this app */ } };
   const isWeb = server => server instanceof http.Server || server instanceof https.Server || server instanceof http2;
-  let main;
+  let main, onLocalhost = false;
   /** Whether this is the server to test: the one on a port that was chosen before, or else the first one. */
   function isMain(server, port) {
     if (!isWeb(server) || (main && main !== server)) return false;
@@ -134,7 +134,9 @@ function install() {
   const listen = net.Server.prototype.listen;
   net.Server.prototype.listen = function (...args) {
     const [options, callback] = net._normalizeArgs(args), asked = Number(options.port), web = isWeb(this);
-    if (!asked || (asked === appPort && !web)) return listen.apply(this, args);
+    // For "localhost", Fastify opens a second server on ::1. It reads the port from the first one, which has moved already.
+    const second = main && onLocalhost && /^(127\.|::1$)/.test(options.host);
+    if (!asked || (asked === appPort && (!web || second))) return listen.apply(this, args);
     const chosen = isMain(this, asked);
     this.once("listening", () => {
       const port = chosen ? appPort : this.address()?.port;
@@ -146,7 +148,7 @@ function install() {
       if (web) record({ type: "serve" });
     });
     if (chosen) {
-      main = this;
+      main = this; onLocalhost = options.host === "localhost";
       const free = () => { if (main === this) main = undefined; };
       this.once("close", free); this.once(errorMonitor, free);
       this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: asked, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
