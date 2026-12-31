@@ -48,9 +48,8 @@ export function scanSource(cwd) {
     const prefixes = [...all(/\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g), ...all(/\.(?:use|route|mount|group|prefix|basePath)\(\s*["'`](\/[^"'`\s$]+)["'`]/g)];
     for (const path of own) paths.add(path);
     if (own.length || prefixes.length) perFile.push({ own, prefixes });
-    // Next.js file routes. Both groups are empty for the home page, app/page.
-    const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(route);
-    if (next) paths.add((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
+    const next = nextRoute(route);
+    if (next) paths.add(next);
   });
   const prefixes = [...new Set(perFile.flatMap(f => f.prefixes))], own = [...new Set(perFile.flatMap(f => f.own))];
   const behind = (before, after) => { for (const a of before) for (const b of after) if (a !== b) paths.add(`${a}/${b}`.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1")); };
@@ -63,25 +62,133 @@ export function scanSource(cwd) {
 
 /** The path of a request under its usual names, and what is done to it before it is compared, such as .split("?")[0]. */
 const REQUEST_PATH = String.raw`\b(?:url|pathname|path)\b(?:\??\.(?!startsWith)\w+\([^()\n]*\)|\[0\])*`, PATH = String.raw`["'\x60](?:GET )?(\/[^"'\x60\s$]*)["'\x60]`;
+/** A name such as ORDERS or PATHS.orders, a regular expression, and a request path as the argument of a function. */
+const NAME = String.raw`(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[\w$]+)*)`, REGEX = String.raw`(\/\^(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n\[])+\/[a-z]*)`, ARGUMENT = String.raw`\([^;\n()]{0,60}?${REQUEST_PATH}`;
+const OTHER_METHOD = /\bmethods?\s*(?:[!=]==?|:)\s*\[?\s*["'`](?!GET|HEAD)/;
+
+/** A few paths that a regular expression from the source matches, such as /users/1 for /^\/users\/(\d+)$/. None if it has parts that are not understood. */
+export function examples(literal) {
+  const [, source, flags] = /^\/(.*)\/([a-z]*)$/s.exec(literal) ?? [], MOST = 8;
+  if (!/^\^\\?\//.test(source ?? "")) return [];
+  let i = 1;
+  const either = () => {
+    const found = [];
+    do found.push(...sequence()); while (source[i] === "|" && ++i);
+    return found.slice(0, MOST);
+  };
+  const sequence = () => {
+    let texts = [""];
+    while (i < source.length && !"|)".includes(source[i])) {
+      const group = source[i] === "(", part = atom(), [quantifier, min] = /^(?:[*+?]|\{(\d+)(?:,\d*)?\})\??/.exec(source.slice(i)) ?? [""];
+      i += quantifier.length;
+      // What may be left out is left out, except for something like .* that stands for an id.
+      const times = quantifier[0] === "?" || (quantifier[0] === "*" && group) ? 0 : Math.min(min ?? 1, 64);
+      if (texts.some(text => text.length > 200)) throw new Error("not understood");
+      texts = texts.flatMap(text => (times ? part : [""]).map(p => text + p.repeat(times || 1))).slice(0, MOST);
+    }
+    return texts;
+  };
+  const atom = () => {
+    const [token] = /^(?:\((?:\?:|\?<\w+>|(?!\?))|\[(?:\\.|[^\]\\])*\]|\\[dw\W]|[^\\(\[])/.exec(source.slice(i)) ?? [];
+    if (!token) throw new Error("not understood");
+    i += token.length;
+    if (token[0] === "(") { const found = either(); i++; return found; }
+    if (token === "$") return [""];
+    if (token === "." || token === "\\d" || token === "\\w") return ["1"];
+    if (token[0] === "[") { const one = [..."1a8A-_"].find(c => new RegExp(`^${token}$`, flags).test(c)); if (!one) throw new Error("not understood"); return [one]; }
+    return [token.at(-1)];
+  };
+  try { const pattern = new RegExp(source, flags.replace(/[gy]/g, "")); return either().filter(path => pattern.test(path)); } catch { return []; }
+}
+
+/** The text from this bracket to the one that closes it. */
+function bracketed(source, start) {
+  let depth = 0;
+  for (let i = start; i < Math.min(source.length, start + 20_000); i++) {
+    if ("[{(".includes(source[i])) depth++;
+    else if ("]})".includes(source[i]) && !--depth) return source.slice(start, i + 1);
+  }
+  return "";
+}
+/** The code around a comparison or an entry of a table, up to the next bracket or semicolon. */
+const around = (source, index) => source.slice(Math.max(0, index - 300), index).match(/[^;{}]*$/)[0] + source.slice(index, index + 300).match(/^[^;{}]*/)[0];
+
+/**
+ * Paths that the source compares with the one of the request: as text, or through a regular expression, a list
+ * or a name from the same file. Calls add(path, code) with the code around it, which can name a method.
+ */
+function eachComparison(source, add) {
+  const matches = pattern => source.matchAll(new RegExp(pattern, "g"));
+  const each = (literal, code) => { for (const path of literal.startsWith("/^") ? examples(literal) : [literal]) add(path, code); };
+  /** What a name stands for. The last part of a longer one is looked for in objects, also for route.path in a list of routes. */
+  const named = (name, value, code) => {
+    const parts = name.split(".");
+    if (parts.length === 1) for (const m of matches(String.raw`\bconst\s+${name.replaceAll("$", "\\$")}\s*(?::[^=\n]+)?=\s*${value}`)) each(m[1], code);
+    // The request itself also has a path and a url.
+    else if (!/^(?:req|request|ctx|c|url|location|this)$/.test(parts.at(-2))) for (const m of matches(String.raw`[{,\s]${parts.at(-1).replaceAll("$", "\\$")}\s*:\s*${value}`)) each(m[1], `${code} ${around(source, m.index + 1)}`);
+  };
+  const list = (text, code) => { for (const m of text.matchAll(new RegExp(String.raw`[\[,]\s*${PATH}`, "g"))) add(m[1], code); };
+  // startsWith("/users/") needs something behind it.
+  const direct = pattern => { for (const m of matches(pattern)) add(m[0].includes("startsWith") ? m[1].replace(/(.)\/$/, "$1/1") : m[1], around(source, m.index)); };
+  direct(String.raw`${REQUEST_PATH}\s*[!=]==?\s*${PATH}`);
+  direct(String.raw`${PATH}\s*[!=]==?\s*(?:\w+\.)*${REQUEST_PATH}`);
+  direct(String.raw`${REQUEST_PATH}\??\.startsWith\(\s*${PATH}`);
+  const switched = new RegExp(String.raw`\bswitch\s*\([^\n]*${REQUEST_PATH}`).test(source);
+  if (switched) direct(String.raw`\bcase\s+${PATH}\s*:`);
+  // An object of handlers, as in handlers[req.url].
+  if (new RegExp(String.raw`\w\[[^\]\n]*${REQUEST_PATH}`).test(source)) direct(String.raw`[{,]\s*${PATH}\s*[:(]`);
+
+  for (const pattern of [String.raw`${REQUEST_PATH}\s*[!=]==?\s*${NAME}`, String.raw`${NAME}\s*[!=]==?\s*(?:\w+\.)*${REQUEST_PATH}`, ...(switched ? [String.raw`\bcase\s+${NAME}\s*:`] : [])])
+    for (const m of matches(pattern)) named(m[1], PATH, around(source, m.index));
+  for (const pattern of [String.raw`${REGEX}\.(?:test|exec)${ARGUMENT}`, String.raw`${REQUEST_PATH}\??\.match\(\s*${REGEX}`])
+    for (const m of matches(pattern)) each(m[1], around(source, m.index));
+  for (const pattern of [String.raw`${NAME}\.(?:test|exec)${ARGUMENT}`, String.raw`${REQUEST_PATH}\??\.match\(\s*${NAME}`])
+    for (const m of matches(pattern)) named(m[1], REGEX, around(source, m.index));
+  for (const m of matches(String.raw`(\[[^\[\]]*\])\.(?:includes|indexOf)${ARGUMENT}`)) list(m[1], around(source, m.index));
+  for (const m of matches(String.raw`(?<![\w$.])([A-Za-z_$][\w$]*)\.(?:includes|indexOf|has|get)${ARGUMENT}`)) {
+    const start = new RegExp(String.raw`\bconst\s+${m[1].replaceAll("$", "\\$")}\s*(?::[^=\n]+)?=\s*(?:new\s+(Set|Map)\b[^(\n]*\(\s*)?(?=\[)`).exec(source);
+    if (!start) continue;
+    const text = bracketed(source, start.index + start[0].length), code = around(source, m.index);
+    // Only the first text of each pair in a Map is a path.
+    if (start[1] === "Map") for (const pair of text.matchAll(new RegExp(String.raw`\[\s*${PATH}\s*,`, "g"))) add(pair[1], code); else list(text, code);
+  }
+}
+
 /** Paths that a server without a framework compares with the one of the request, unless it does so for another method than GET. */
 export function scanComparisons(cwd) {
   const paths = new Set();
-  eachFile(cwd, source => {
-    const add = pattern => {
-      for (const m of source.matchAll(new RegExp(pattern, "g"))) {
-        const statement = source.slice(Math.max(0, m.index - 300), m.index).match(/[^;{}]*$/)[0] + source.slice(m.index, m.index + 300).match(/^[^;{}]*/)[0];
-        // startsWith("/users/") needs something behind it.
-        if (!/\bmethod\s*[!=]==?\s*["'`](?!GET|HEAD)/.test(statement)) paths.add(m[0].includes("startsWith") ? m[1].replace(/(.)\/$/, "$1/1") : m[1]);
-      }
-    };
-    add(String.raw`${REQUEST_PATH}\s*[!=]==?\s*${PATH}`);
-    add(String.raw`${PATH}\s*[!=]==?\s*(?:\w+\.)*${REQUEST_PATH}`);
-    add(String.raw`${REQUEST_PATH}\??\.startsWith\(\s*${PATH}`);
-    if (new RegExp(String.raw`\bswitch\s*\([^\n]*${REQUEST_PATH}`).test(source)) add(String.raw`\bcase\s+${PATH}\s*:`);
-    // An object of handlers, as in handlers[req.url].
-    if (new RegExp(String.raw`\w\[[^\]\n]*${REQUEST_PATH}`).test(source)) add(String.raw`[{,]\s*${PATH}\s*[:(]`);
-  });
+  eachFile(cwd, source => eachComparison(source, (path, code) => { if (!OTHER_METHOD.test(code)) paths.add(path); }));
   return [...paths];
+}
+
+/** Next.js file routes. Both groups are empty for the home page, app/page. */
+function nextRoute(route) {
+  const next = /^(?:\/src)?\/(?:app(\/.*)?\/(?:route|page)|pages(\/.*))\.[jt]sx?$/.exec(route);
+  return next && ((next[1] ?? next[2] ?? "").replace(/\/\([^)]*\)/g, "").replace(/\/index$/, "") || "/");
+}
+
+/**
+ * Requests that change data, such as "POST /orders". They are never sent, only suggested. Those that DELETE are left out.
+ * Unsure are paths in a file that looks at the method in another place.
+ */
+export function scanWrites(cwd) {
+  const writes = new Set(), unsure = new Set(), files = [], mounts = new Map();
+  eachFile(cwd, (source, route) => files.push([source, route]));
+  // The prefix of a router, by the name of its variable.
+  for (const [source] of files) {
+    for (const m of source.matchAll(/(\w+)\s*=\s*new \w+\(\s*\{[^{}]*\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g)) mounts.set(m[1], m[2]);
+    for (const m of source.matchAll(/\.(?:use|route)\(\s*["'`](\/[^"'`\s$]+)["'`]\s*,\s*(\w+)\s*\)/g)) mounts.set(m[2], m[1]);
+  }
+  for (const [source, route] of files) {
+    // Clients have the same methods, but are asked for the answer.
+    for (const m of source.matchAll(/(?<!\b(?:await|return)\s+)\b(?!(?:axios|http|client|ky|got)\.)(\w+)\.(post|put|patch)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) writes.add(`${m[2].toUpperCase()} ${`${mounts.get(m[1]) ?? ""}${m[3]}`.replace(/(.)\/$/, "$1")}`);
+    const other = /\bmethod\s*[!=]==?\s*["'`](POST|PUT|PATCH)\b/.exec(source)?.[1], next = nextRoute(route);
+    if (other && next?.startsWith("/api/")) unsure.add(`${other} ${next}`);
+    eachComparison(source, (path, code) => { const method = /\bmethods?\s*(?:===?|:)\s*\[?\s*["'`](POST|PUT|PATCH)\b/.exec(code)?.[1]; if (method) writes.add(`${method} ${path}`); else if (other) unsure.add(`${other} ${path}`); });
+    if (new RegExp(REQUEST_PATH).test(source)) for (const m of source.matchAll(/["'`]((?:POST|PUT|PATCH) \/[^"'`\s$]*)["'`]\s*[:(]/g)) writes.add(m[1]);
+    if (next) for (const m of source.matchAll(/\bexport\s+(?:async\s+)?(?:function|const)\s+(POST|PUT|PATCH)\b/g)) writes.add(`${m[1]} ${next}`);
+  }
+  return { sure: [...writes], unsure: [...unsure] };
 }
 
 /** Turn route patterns into safe, requestable paths. */
@@ -93,6 +200,11 @@ export function candidates(...sources) {
   }
   return [...seen];
 }
+/** The same for "POST /orders/:id", without a request that was given already. */
+export const writeCandidates = (writes, given = []) => [...new Set(writes.flatMap(write => {
+  const [method, path] = write.split(" ");
+  return path ? candidates([path]).map(url => `${method} ${url}`) : [];
+}))].filter(write => !given.some(g => g === write || g.startsWith(`${write} `)));
 export const links = html => [...html.matchAll(/(?:href|src)=["'](\/(?!\/)[^"'#?]*)/g)].map(m => m[1]);
 
 /** A few endpoints that together cover every dependency, plus some that use none. */

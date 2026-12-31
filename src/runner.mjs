@@ -5,7 +5,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { candidates, choose, freePorts, links, scanComparisons, scanSource } from "./detect.mjs";
+import { candidates, choose, freePorts, links, scanComparisons, scanSource, scanWrites, writeCandidates } from "./detect.mjs";
 
 const HOOK = fileURLToPath(new URL("./hook.cjs", import.meta.url));
 export const FAULTS = ["down", "hang", "stop"];
@@ -166,10 +166,10 @@ export async function discover(config, delayMs = 0) {
     startup = connections();
     const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
     const same = (r, path) => `${r.status} ${r.text?.replaceAll(path, "")}`;
-    let tried = [], paths = config.probes, guesses = new Set(), routes = [], unknown;
+    let tried = [], paths = config.probes, guesses = new Set(), extra = new Set(), routes = [], registered = [], unknown;
     if (!paths) {
       const home = await request(config, "/", 5000, true);
-      const registered = app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []);
+      registered = app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []);
       paths = [...new Set([...also, "/", ...candidates(registered, links(home.text ?? "")).slice(0, MOST)])];
       routes = candidates(registered, scanSource(config.cwd));
       guesses = new Set(routes.filter(p => !paths.includes(p)).slice(0, 300));
@@ -182,17 +182,19 @@ export async function discover(config, delayMs = 0) {
       if (guesses.has(path) && tried.filter(p => !p.missing).length >= MOST) break;
       const from = Date.now();
       const { text, ...first } = await request(config, path, config.probes ? config.budgetMs : 5000, !config.probes);
-      const missing = used => guesses.has(path) && healthy(first) && (same({ ...first, text }, path) === unknown.answer ? used.every(d => unknown.dependencies.includes(d)) : [404, 405].includes(first.status) && !used.length);
+      const known = used => used.every(d => unknown.dependencies.includes(d));
+      const missing = used => guesses.has(path) && healthy(first) && (same({ ...first, text }, path) === unknown.answer ? known(used) : [404, 405].includes(first.status) && !used.length);
       // There can be hundreds of wrong guesses, so do not wait after each.
       if (!missing(usedSince(from))) await sleep(config.probes ? 200 : 100);
       const dependencies = usedSince(from);
-      tried.push({ ...first, healthy: healthy(first), dependencies, ...(missing(dependencies) && { missing: true }) });
+      tried.push({ ...first, healthy: healthy(first), dependencies, ...((missing(dependencies) || (extra.has(path) && healthy(first) && known(dependencies))) && { missing: true }) });
     } };
     await tryAll([...paths, ...guesses]);
-    // Without a framework there are no routes to find, only comparisons. They are left alone in an app that has routes.
-    if (!config.probes && !tried.some(p => p.path !== "/" && !p.missing && routes.includes(p.path))) {
+    // Paths that are only compared. Many of them belong to a middleware if the app has routes, and then only those that use a service count.
+    if (!config.probes) {
       const compared = candidates(scanComparisons(config.cwd)).filter(path => !tried.some(p => p.path === path)).slice(0, 300);
       for (const path of compared) guesses.add(path);
+      if (tried.some(p => p.path !== "/" && !p.missing && routes.includes(p.path))) extra = new Set(compared);
       await tryAll(compared);
     }
     let probes = tried;
@@ -207,11 +209,11 @@ export async function discover(config, delayMs = 0) {
     if (mistaken()) return await again();
     // Early requests leave open connections behind, so such an app is mapped again in a fresh copy.
     if (last) readyAfter = last - started;
-    else return await finish(probes, tried);
+    else return await finish(probes, tried, registered);
   } finally { await app.stop(); }
   return discover(config, readyAfter);
 
-  async function finish(probes, tried) {
+  async function finish(probes, tried, registered) {
     for (const e of connections()) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
     // The app also uses these on its own, so traffic cannot be tied to a request.
     // Instead, hang each one in a fresh copy and see which probes stop working.
@@ -230,9 +232,15 @@ export async function discover(config, delayMs = 0) {
     await Promise.all(Array.from({ length: config.parallel }, worker));
     // Some answers change by themselves, so ask again before an outage gets the blame.
     for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
+    // Without an endpoint that uses a service, name requests that the user can choose to send.
+    let writes = [];
+    if (!probes.some(p => p.healthy && p.dependencies.length)) {
+      const { sure, unsure } = scanWrites(config.cwd), works = write => tried.some(p => write.endsWith(` ${p.path}`) && ![404, 405].includes(p.status));
+      writes = [registered, sure, unsure.filter(write => !works(write))].map(found => writeCandidates(found, config.probes)).find(found => found.length) ?? [];
+    }
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 

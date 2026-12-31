@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Find more paths that the app only compares with the one of the request: in regular expressions such as `/^\/users\/(\d+)$/`, in lists, `Set`s and `Map`s, in constants, and in a list of routes such as `{ method: "GET", path: "/orders" }`. The name must be defined in the same file.
+- Look at compared paths also in an app that has routes, for example an endpoint that a middleware answers. There, only those that use a service are added.
+- When nothing could be tested and the app seems to accept only `POST`, `PUT` or `PATCH`, end with a command that has its real path. Such a request is still never sent without `--path`.
+- Do not compare with a run that tested nothing. After the suggested `--path`, the endpoints of such a run were listed as "no longer works", with exit code 1.
+
 ## 0.4.2 (2026-12-31)
 
 - Test an app that finds its port with `detect-port`, or takes a random one. Since 0.4.0 the run ended with "The app did not serve HTTP within 60 seconds".
