@@ -22,7 +22,7 @@ const TEXT = {
   // `tells` is how the client reports a lost server to the app, and `event` how a listener for another event is written.
   "amqplib consumer": { title: "amqplib consumer: stops receiving messages, \"Heartbeat timeout\"", make: "amqplib.connect", before: "url, ", tells: "The client reports a lost server as an `error` event on the connection. What the [section on the producer](#amqplib-connect-hangs-waitforconfirms-waits-channel-closed) says about `heartbeat` holds here too: use 5 to 20 seconds." },
   "amqp-connection-manager consumer": { title: "amqp-connection-manager consumer: waitForConnect() never settles", make: "amqp.connect", before: "urls, ", event: e => `connection.on("${e}", …)`, tells: "The client reports a lost server as a `disconnect` event, and connects again by itself. That also holds after `connectFailed`: the client keeps trying, so do not start a second one." },
-  "kafkajs consumer": { title: "kafkajs consumer: stops receiving messages, \"Request Fetch timed out\"", make: "new Kafka", event: e => `consumer.on(consumer.events.${e}, …)`, tells: "The client reports a lost server as a `CRASH` event, and then starts the consumer again by itself. `REQUEST_TIMEOUT` comes earlier, with the first request that got no answer." },
+  "kafkajs consumer": { title: "kafkajs consumer: stops receiving messages, \"Request Fetch timed out\"", make: "new Kafka", event: e => `consumer.on(consumer.events.${e}, …)`, tells: "The client reports a lost server as a `CRASH` event, and then starts the consumer again by itself. `REQUEST_TIMEOUT` comes earlier, with the first request that got no answer. A consumer asks for messages with a request that the server may hold for `maxWaitTimeInMs`, 5 seconds by default. The client gives that request `requestTimeout`, or 0.1 seconds more than `maxWaitTimeInMs` if that is longer. So lower both, and keep them well apart. How soon a report comes also depends on when the last request was sent." },
   "@confluentinc/kafka-javascript consumer": { title: "@confluentinc/kafka-javascript consumer: disconnect() hangs, \"all broker connections are down\"", make: "new Kafka", tells: "The client has no events for this. The only sign of a lost server is an error in its log, and an app sees that only through a `logger` of its own." },
 };
 const WHEN = { refused: "Nothing listens on the port", connect: "The server accepts the connection and says nothing", query: "The server goes silent, then a query", closeIdle: "Closing an idle client, server silent", closeBusy: "Closing while a query waits, server silent" };
@@ -36,11 +36,13 @@ const unconfirmed = c => c?.confirm === false || c?.query?.acks === 0;
 /** All rounds of one measurement. */
 const rowsOf = (client, kind, variant, change) => rounds.map(r => r.find(x => x.client === client && x.case === kind && x.variant === variant && (!change || JSON.stringify(x.change) === JSON.stringify(change)))).filter(Boolean);
 const seconds = rows => { const s = rows.map(r => r.ms / 1000), low = Math.min(...s), high = Math.max(...s), show = n => n < 10 ? n.toFixed(1) : String(Math.round(n)); return show(low) === show(high) ? `${show(low)} s` : `${show(low)} to ${show(high)} s`; };
+/** Reports of a lost server from an idle consumer whose server did answer. */
+const alarms = ({ client, variant, change }) => rowsOf(client, "healthy", variant, change).filter(r => !r.waitingMs);
 /** One result in words. Rounds that ended in different ways are all shown. */
 function result(rows, kind) {
   const said = rows.map(r => {
     if (r.died) return `the process crashes: \`${r.died}\``;
-    if (kind === "silent") return r.waitingMs ? `**reports nothing within ${r.waitingMs / 1000} s**` : `reports it after ${seconds(rows.filter(x => x.ms !== undefined))}`;
+    if (kind === "silent") return r.waitingMs ? `**reports nothing within ${r.waitingMs / 1000} s**` : `reports it after ${seconds(rows.filter(x => x.ms !== undefined))}${alarms(r).length ? ", but **also reports it when the server answers**" : ""}`;
     if (kind === "receives") return r.ok ? `receives messages again${rows.some(x => x.ok && x.ms >= SOON) ? `, after up to ${seconds([{ ms: Math.max(...rows.filter(x => x.ok).map(x => x.ms)) }])}` : ""}` : /no message within/.test(r.error) ? `**receives ${r.error.replace("no message", "nothing")}**` : `fails: \`${r.error}\``;
     if (r.waitingMs) return `**still waiting after ${r.waitingMs / 1000} s**`;
     const same = rows.filter(x => x.ms !== undefined), soon = same.every(x => x.ms < SOON);
@@ -60,6 +62,7 @@ function change(client, c) {
   if (query?.signalMs) parts.push(`\`{ signal: AbortSignal.timeout(${query.signalMs}) }\` as a query option`);
   else if (query) parts.push(`\`${code(query)}\` as ${send ? `an option of \`${send}\`` : "a query option"}`);
   if (heartbeat) parts.push(`\`?heartbeat=${heartbeat}\` in the URL`);
+  if (c.consumer) parts.push(`\`kafka.consumer({ groupId, ${code(c.consumer).slice(2)})\``);
   if (c.event) parts.push(`\`${event(c.event)}\``);
   if (c.logger) parts.push("a `logger` of your own");
   if (confirm === false) parts.push("`createChannel()` instead of `createConfirmChannel()`");
@@ -73,6 +76,7 @@ for (const [client, { fix }] of Object.entries(CLIENTS)) {
   for (const r of rowsOf(client, "control", "default")) if (!r.ok || r.exitMs === undefined) wrong.push(`${client}: closing did not end the process while the server answered`);
   for (const [kind, c] of Object.entries(fix)) {
     const rows = rowsOf(client, kind, "fix", c);
+    if (kind === "silent" && (rowsOf(client, "healthy", "fix", c).length !== rounds.length || alarms(rows[0] ?? {}).length)) wrong.push(`${client}: the fix for "silent" reports a lost server while the server answers`);
     if (rows.length !== rounds.length || rows.some(r => r.ms === undefined || r.ms > (kind === "silent" ? 30_000 : 10_000) || r.stillRunningMs || (r.again && !r.again.ok && !r.again.fresh?.ok) || r.again === "still waiting")) wrong.push(`${client}: the fix for "${kind}" did not work: ${JSON.stringify(rows)}`);
   }
 }
@@ -94,14 +98,15 @@ const summary = names => table(["", ...names.map(n => `\`${packageOf(n)}\` ${cli
 
 /** What the tables do not show: a client that stays broken after the server is back, and what a change costs. */
 function queueNotes(n) {
-  const notes = [], broken = rounds.flat().filter(r => r.client === n && (r.case === "restart" ? r.fresh : r.again?.fresh)), by = new Map();
+  const notes = [], broken = rounds.flat().filter(r => r.client === n && (r.case === "restart" ? r.fresh : r.again?.fresh)), by = new Map(), counts = new Map(), tries = rounds.flat().filter(r => r.client === n && ["silent", "restart"].includes(r.case) && (r.again || r.fresh || (r.case === "restart" && !r.died))).length;
   for (const r of broken) {
     const { error, fresh } = r.case === "restart" ? r : r.again;
     if (!fresh.ok) continue;
     if (!by.has(error)) by.set(error, new Set());
+    counts.set(error, (counts.get(error) ?? 0) + 1);
     by.get(error).add({ connect: "a failed first connection", query: "a lost connection", silent: "a lost connection", restart: "a restart" }[r.case]);
   }
-  for (const [error, after] of by) notes.push(/no message within/.test(error) ? `After ${[...after].join(" or ")}, the server answered again, but the same consumer got ${error}, and nothing failed. A new consumer got messages at once. So your app has to start a new one itself.` : `After ${[...after].join(" or ")}, the server answered again, but ${isConsumer(n) ? "starting the same consumer again" : "the next message on the same client"} failed with \`${error}\`. A new ${isConsumer(n) ? "consumer" : "client"} worked. So your app has to make a new one itself.`);
+  for (const [error, after] of by) notes.push(/no message within/.test(error) ? `${counts.get(error) < tries ? `In ${counts.get(error)} of ${tries} measurements, after` : "After"} ${[...after].join(" or ")}, the server answered again, but the same consumer got ${error}, and nothing failed. A new consumer got messages at once. ${counts.get(error) < tries ? "In the others, messages arrived again by themselves." : "So your app has to start a new one itself."}` : `After ${[...after].join(" or ")}, the server answered again, but ${isConsumer(n) ? "starting the same consumer again" : "the next message on the same client"} failed with \`${error}\`. A new ${isConsumer(n) ? "consumer" : "client"} worked. So your app has to make a new one itself.`);
   if (n === "amqplib") notes.push("With `heartbeat`, the client drops a connection on which it hears nothing for about two intervals. The time runs from when it connected, so the error can come a little earlier or later. 1 second is only for this test: [RabbitMQ](https://www.rabbitmq.com/docs/heartbeats) says that less than 5 seconds is likely to drop healthy connections, and suggests 5 to 20. Without a change, the server suggests 60. To limit the wait for one message, put your own time limit around `waitForConfirms()`.");
   if (isConsumer(n)) notes.unshift(TEXT[n].tells);
   if (n === "kafkajs") notes.push("With `retries: 0`, a short problem that the client would have got over by itself becomes an error too. With `requestTimeout` alone, each of up to six attempts gets that time.");
@@ -181,6 +186,7 @@ pool.on("error", error => console.error("postgres:", error.message));
 - Each case runs in its own process with the client's default settings, plus an \`error\` listener where the client has one. The query is as small as possible, such as \`SELECT 1\`, or one message of one byte. RabbitMQ messages go through a confirm channel, and Kafka messages use the default \`acks\`. The client answers one query before the server is frozen, except in the first two rows.
 - As a control, each client is also closed while the server answers. Then the process ends by itself.
 - After the freeze, each client gets another query, to see if it works again. If it does not, a new client tries too.
+- Each setting for a consumer also ran for 45 seconds with a server that answers and no messages, to see if it reports a lost server when there is none.
 - Each consumer has a queue or topic of its own, and gets one message before the server is frozen. When the server is back, another client sends one more, and the consumer has 90 seconds to receive it. "Closing while a query waits" does not apply to a consumer.
 - Not measured: messages that were being processed when the server went silent, TLS, clusters, and networks that lose packets. When packets are lost, the operating system can end the connection after a while, which it does not do for a frozen server.
 

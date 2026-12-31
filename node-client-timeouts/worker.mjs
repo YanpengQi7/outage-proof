@@ -57,7 +57,7 @@ if (kind === "restart") {
   // Nothing of ours keeps the process alive from here on, so it ends as soon as the client lets go.
   process.removeAllListeners("message");
   process.disconnect();
-} else if (kind === "silent") {
+} else if (kind === "silent" || kind === "healthy") {
   timed(() => client.told).then(result => process.send({ type: "done", ...result }));
   await again;
   process.send({ type: "again", ...await retry() });

@@ -165,8 +165,8 @@ export const CLIENTS = {
   },
   "kafkajs consumer": {
     server: "kafka", kind: "consumer", package: "kafkajs",
-    open: async (port, options, { event = "CRASH" } = {}, events) => {
-      const consumer = new (await import("kafkajs")).default.Kafka({ clientId: "test", brokers: [`127.0.0.1:${port}`], logLevel: 0, ...options }).consumer({ groupId: events.queue });
+    open: async (port, options, { event = "CRASH", consumer: settings } = {}, events) => {
+      const consumer = new (await import("kafkajs")).default.Kafka({ clientId: "test", brokers: [`127.0.0.1:${port}`], logLevel: 0, ...options }).consumer({ groupId: events.queue, ...settings });
       consumer.on(consumer.events[event], ({ payload }) => events.lost(payload.error ?? new Error(`${event}: ${payload.apiName}`)));
       return { ...events, consumer };
     },
@@ -176,8 +176,8 @@ export const CLIENTS = {
       await consumer.run({ eachMessage: async ({ message }) => got(String(message.value)) });
     },
     close: ({ consumer }) => consumer.disconnect(),
-    fix: { refused: { options: { retry: { retries: 0 } } }, connect: { options: { requestTimeout: 2000, retry: { retries: 0 } } }, silent: { event: "REQUEST_TIMEOUT", options: { requestTimeout: 2000 } }, closeIdle: LIMIT_CLOSE },
-    tried: { silent: [{ event: "REQUEST_TIMEOUT" }, { options: { requestTimeout: 2000 } }, { options: { retry: { retries: 0 } } }] },
+    fix: { refused: { options: { retry: { retries: 0 } } }, connect: { options: { requestTimeout: 2000, retry: { retries: 0 } } }, silent: { event: "REQUEST_TIMEOUT", options: { requestTimeout: 2000 }, consumer: { maxWaitTimeInMs: 500 } }, closeIdle: LIMIT_CLOSE },
+    tried: { silent: [{ event: "REQUEST_TIMEOUT" }, { event: "REQUEST_TIMEOUT", options: { requestTimeout: 2000 } }, { options: { requestTimeout: 2000 } }, { options: { retry: { retries: 0 } } }] },
   },
   "@confluentinc/kafka-javascript consumer": {
     server: "kafka", kind: "consumer", package: "@confluentinc/kafka-javascript",

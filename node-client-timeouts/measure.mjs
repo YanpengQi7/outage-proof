@@ -6,7 +6,7 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { CLIENTS, SERVERS } from "./clients.mjs";
 
-const LIMIT = Number(process.env.LIMIT ?? 240) * 1000, ROUNDS = Number(process.env.ROUNDS ?? 3), EXIT = 10_000, AGAIN = 30_000, CONSUMER_AGAIN = 200_000, CLOSED_PORT = 1;
+const LIMIT = Number(process.env.LIMIT ?? 240) * 1000, ROUNDS = Number(process.env.ROUNDS ?? 3), EXIT = 10_000, HEALTHY = 45_000, AGAIN = 30_000, CONSUMER_AGAIN = 200_000, CLOSED_PORT = 1;
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms)), box = name => `node-client-timeouts-${name}`;
 const within = (promise, ms) => Promise.race([promise, sleep(ms)]);
@@ -77,8 +77,13 @@ async function round() {
     const exit = closes && done ? await within(w.exit, EXIT) : undefined;
     return row(w, { ...(done ? pick(done) : w.ended() ? { died: reason((await w.exit).stderr) } : { waitingMs: limit }), ...(closes && done && (exit ? { exitMs: Math.max(0, Math.round(exit.at - done.at)) } : { stillRunningMs: EXIT })), startedAt: Math.round(from) });
   };
-  // Consumers need some seconds to join their group and to leave it. The others start after that: a pool that is idle for long closes its connection, and then a query measures something else.
   const workers = [];
+  // A setting that reports a lost server also has to stay quiet while an idle consumer has a server that answers.
+  const healthy = jobs.filter(j => j.kind === "silent").map(j => start({ ...j, kind: "healthy" }));
+  await ready(healthy);
+  rows.push(...await Promise.all(healthy.map(w => finish(w, HEALTHY))));
+  for (const w of healthy) w.kill();
+  // Consumers need some seconds to join their group and to leave it. The others start after that: a pool that is idle for long closes its connection, and then a query measures something else.
   for (const slow of [true, false]) {
     const some = jobs.filter(j => (CLIENTS[j.client].kind === "consumer") === slow).map(start), isControl = w => w.job.kind === "control";
     await ready(some);
