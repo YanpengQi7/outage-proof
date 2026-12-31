@@ -250,6 +250,11 @@ test("breaks a service before the first request of all, if that one connects whi
   const { report } = await check(26620, true, ["/a", "/b"], { start: "exec node habits.mjs", env: { HABIT: "connect" }, faults: ["hang"], budgetMs: 3000 });
   assert.deepEqual(report.findings.map(f => [f.kind, f.first, f.paths]), [["long_wait", true, ["/a"]]]);
 });
+test("lets an app finish its start before it breaks a service, if requests wait for that", async () => {
+  const { key, report } = await check(26650, true, ["/stock", "/a"], { start: "exec node habits.mjs", env: { HABIT: "boot" }, faults: ["down"] });
+  assert.deepEqual(report.map.probes.map(p => p.dependencies), [[key], []]);
+  assert.deepEqual([report.scenarios.length, report.findings], [1, []]);
+});
 test("reads the events of the app while it writes them", async () => {
   const { report } = await check(26630, true, ["/stock"], { start: "exec node habits.mjs", env: { HABIT: "write" }, faults: ["down"] });
   assert.deepEqual([report.scenarios.length, report.findings], [1, []]);

@@ -352,20 +352,23 @@ async function runShutdown(config, map, dependency) {
  * Break one dependency in a fresh copy of the app, then restore it.
  * With `first`, no request has used the dependency yet. Otherwise the app holds open connections to it, as in a real restart.
  */
-export async function runScenario(config, map, dependency, fault, first = false, alone = false) {
+export async function runScenario(config, map, dependency, fault, first = false, waitMs) {
   if (fault === "stop") return runShutdown(config, map, dependency);
   const usable = map.probes.filter(p => p.healthy), dependent = usable.filter(p => p.dependencies.includes(dependency));
   // For a background dependency, the map says which probes work without it once the app is warm. Their first request can still need it.
-  const independent = alone || (first && map.background.includes(dependency)) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
-  const app = await startApp(config);
+  let independent = first && map.background.includes(dependency) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
+  const app = await startApp(config), born = Date.now(), use = since => app.events().find(e => e.key === dependency && e.t >= since);
   try {
     if (first) {
       // Requests that use the dependency would open connections, so give the app the time it needed before.
-      await sleep(map.readyMs);
+      await sleep(waitMs ?? map.readyMs);
+      // Some apps connect at their very first request, whichever it is. Then leave these out.
+      if (waitMs && !use(born + map.readyMs)) independent = [];
       const asked = Date.now();
       await mustBeReady(config, app, independent.map(p => p.path), dependency);
-      // Some apps connect at their very first request, whichever it is. Then leave these out.
-      if (app.events().some(e => e.key === dependency && e.t >= asked)) { await app.stop(); return await runScenario(config, map, dependency, fault, first, true); }
+      // Others were still starting, and the requests waited for that. A new copy shows which, if nobody asks it anything until then.
+      const used = !waitMs && use(asked);
+      if (used) { await app.stop(); return await runScenario(config, map, dependency, fault, first, Math.max(map.readyMs, used.t - born) + 1000); }
     } else if (!await warmUp(config, app, usable.map(p => p.path), dependency)) return { dependency, fault, findings: [], untested: true };
     const servers = app.servers().filter(alive), brokenAt = Date.now();
     app.control({ [dependency]: fault });

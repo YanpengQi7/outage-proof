@@ -11,10 +11,14 @@ if (habit === "write") setInterval(() => {
   const file = `${process.env.OUTAGE_PROOF_DIR}/events.jsonl`;
   appendFileSync(file, '{"t":1'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150); appendFileSync(file, ',"type":"other"}\n');
 }, 300);
+// It listens at once, but answers only after it has started. It does not start again.
+const started = habit === "boot" ? new Promise(r => setTimeout(r, 3000)).then(ask) : undefined;
+started?.catch(() => {});
 let connected, kept;
 http.createServer(async (req, res) => {
   const { pathname } = new URL(req.url, "http://app");
   try {
+    await started;
     // The first request connects, whichever it is.
     if (habit === "connect") await (connected ??= ask().catch(error => { connected = undefined; throw error; }));
     if (pathname === "/" || pathname === "/a" || pathname === "/b" || pathname === "/c" || pathname === "/d") return res.end(pathname);
