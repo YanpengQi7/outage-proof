@@ -62,6 +62,8 @@ If your app needs a specific start command or a login:
 npx outage-proof --header "authorization: Bearer $TOKEN" --path /api/orders -- node server.js
 ```
 
+If your app opens several web servers, such as one for metrics, the one that listens on `$PORT` is tested, or else the first one. Use `--port 3000` to choose another.
+
 You need Node.js 22 or newer on macOS or Linux.
 
 To see it work first, run the built-in demo. It breaks and repairs a copy of a small shop, and stays on your machine:

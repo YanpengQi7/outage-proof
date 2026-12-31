@@ -16,6 +16,8 @@ The copies use the real services in your app's settings. Never point it at produ
 
   --path <path>      Test this path. Repeat for more. Default: found automatically
   --header <k: v>    Send this header, e.g. for authentication. Repeat for more
+  --port <n>         Test the web server on this port, if the app opens several.
+                     Default: the one that listens on $PORT, or else the first one
   --faults <list>    down,hang,stop,slow. Default: down,hang,stop
   --outage <seconds> How long each outage lasts at least. Default: 3. Use 30 or more to find
                      clients that give up after a while
@@ -37,12 +39,12 @@ for (let i = 0; i < flags.length; i++) {
   const name = flags[i].replace(/^--/, "");
   if (["help", "fresh", "demo", "version"].includes(name)) cli[name] = true;
   else if (["path", "header"].includes(name) && flags[i + 1]) cli[name].push(flags[++i]);
-  else if (["faults", "config", "outage", "parallel"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
+  else if (["faults", "config", "outage", "parallel", "port"].includes(name) && flags[i + 1]) cli[name] = flags[++i];
   else { console.error(`Unknown or incomplete option: ${flags[i]}\n\n${HELP}`); process.exit(2); }
 }
 const unknown = cli.faults?.split(",").filter(f => ![...FAULTS, "slow"].includes(f));
 if (unknown?.length) { console.error(`Unknown fault: ${unknown.join(", ")}. Use down, hang, stop or slow.`); process.exit(2); }
-for (const name of ["outage", "parallel"]) if (cli[name] && !(Number(cli[name]) >= 1)) { console.error(`--${name} needs a number of at least 1.`); process.exit(2); }
+for (const name of ["outage", "parallel", "port"]) if (cli[name] && !(Number(cli[name]) >= 1)) { console.error(`--${name} needs a number of at least 1.`); process.exit(2); }
 // Copies of the app run in their own process groups, so Ctrl+C does not reach them. Ending normally stops them.
 for (const [name, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(name, () => process.exit(128 + number));
 if (cli.help) { console.log(HELP); process.exit(0); }
@@ -79,6 +81,7 @@ else try {
     ...(before && !before.map.chosen && { also: before.map.probes.map(p => p.path), seen: before.map.tried?.filter(p => p.status < 400).map(p => p.path) }),
     ...(cli.faults && { faults: cli.faults.split(",") }),
     ...(cli.outage && { outageMs: Number(cli.outage) * 1000 }),
+    ...(cli.port && { webPort: Number(cli.port) }),
     ...(cli.parallel && { parallel: Math.floor(Number(cli.parallel)) }),
   };
   doing = "starting the app and looking for endpoints";
@@ -94,6 +97,7 @@ else try {
       for (const p of map.probes) say(`       ${p.healthy ? " " : red("x")} ${p.path} ${dim(`${p.status ?? p.error}  uses ${p.dependencies.join(", ") || "nothing external"}`)}`);
       if (unused.length) say(`         ${dim(`no endpoint uses ${unused.join(", ")}, but the app connects to it`)}`);
       if (remote.length) say(yellow(`note   not on this machine: ${remote.join(", ")}. Make sure these are not production.`));
+      if (map.otherWeb.length && map.web > 0 && !config.webPort) say(yellow(`note   the app opens several web servers. This run tests the one on port ${map.web}. Use --port ${map.otherWeb[0]} for ${map.otherWeb.length > 1 ? "another" : "the other"}.`));
       for (const m of map.missing) say(yellow(`note   the app could not reach ${m.service} (${m.code}) before anything was broken. Is it running?`));
       const failing = map.tried.filter(p => !(p.status < 500) && !map.probes.some(q => q.path === p.path));
       if (failing.length) say(yellow(`note   not tested, because they fail without an outage: ${list(failing.map(p => `${p.path} (${p.status ?? p.error})`))}`));

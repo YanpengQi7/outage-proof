@@ -173,6 +173,28 @@ test("reaches an app that listens on IPv6 only, as localhost can", async () => {
   assert.deepEqual(report.map.probes.map(p => [p.status, p.dependencies]), [[200, [key]]]);
   assert.deepEqual(report.map.missing, []);
 });
+test("tests the server on PORT, and moves the other ports of the app out of the way", async () => {
+  // As if the app already runs outside.
+  const taken = http.createServer().listen(26510), start = "exec node ports.mjs", env = { METRICS: "26510", API: "26512" };
+  try {
+    const [one, two] = await Promise.all([
+      check(26430, true, ["/", "/list"], { start, env, faults: ["down", "hang"] }),
+      check(26440, true, ["/", "/list"], { start: "ROLE=api node ports.mjs & ROLE=web node ports.mjs & wait", env, faults: ["down", "hang"] })]);
+    for (const { key, report } of [one, two]) {
+      assert.equal(report.map.web, "PORT");
+      assert.deepEqual(report.map.probes.map(p => [p.status, p.dependencies]), [[200, []], [200, [key]]]);
+      assert.deepEqual(report.map.seen, [key]);
+      assert.equal(report.scenarios.length, 2);
+      assert.deepEqual(report.findings, []);
+    }
+  } finally { taken.close(); }
+});
+test("tests the server on the chosen port", async () => {
+  const options = { start: "exec node ports.mjs", env: { METRICS: "26520", API: "26522", WEB: "26523" }, faults: ["down"] };
+  const [first, chosen] = await Promise.all([check(26450, true, ["/list"], options), check(26460, true, ["/list"], { ...options, webPort: 26523 })]);
+  assert.deepEqual([first.report.map.web, first.report.map.otherWeb, first.report.map.probes[0].dependencies], [26520, [26522, 26523], []]);
+  assert.deepEqual([chosen.report.map.web, chosen.report.map.probes[0].dependencies], [26523, [chosen.key]]);
+});
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });

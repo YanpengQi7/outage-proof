@@ -10,6 +10,7 @@ const https = require("node:https");
 const http2 = require("node:http2").createSecureServer().constructor;
 const { syncBuiltinESMExports } = require("node:module");
 const { AsyncLocalStorage } = require("node:async_hooks");
+const { errorMonitor } = require("node:events");
 
 const dir = process.env.OUTAGE_PROOF_DIR;
 if (dir && !net.Socket.prototype.connect.outageProof) install();
@@ -114,24 +115,53 @@ function install() {
 
   // Move the app's web server to the port chosen for this copy, even if its own is hard-coded.
   const routes = process.env.OUTAGE_PROOF_ROUTES ? require("./routes.cjs")() : undefined;
-  let ownPort;
+  // Every other port that the app opens moves to a free one. Two copies cannot both have port 9090, and the app may already run outside.
+  // The files in this folder tell all processes of the copy where each port went.
+  const movedFile = port => path.join(dir, `port-${port}`);
+  const movedTo = port => { try { return Number(fs.readFileSync(movedFile(port), "utf8")) || undefined; } catch { /* not a port of this app */ } };
+  const isWeb = server => server instanceof http.Server || server instanceof https.Server || server instanceof http2;
+  let main;
+  /** Whether this is the server to test: the one on a port that was chosen before, or else the first one. */
+  function isMain(server, port) {
+    if (!isWeb(server) || (main && main !== server)) return false;
+    if (process.env.OUTAGE_PROOF_WEB_PORT) return port === Number(process.env.OUTAGE_PROOF_WEB_PORT);
+    const claim = path.join(dir, "web-port"), mine = `${claim}-${process.pid}`;
+    // A link appears with its content, so that no other process can read an empty file.
+    fs.writeFileSync(mine, String(port));
+    try { fs.linkSync(mine, claim); } catch { /* another server was first, or this one in another process */ }
+    return Number(fs.readFileSync(claim, "utf8")) === port;
+  }
   const listen = net.Server.prototype.listen;
   net.Server.prototype.listen = function (...args) {
-    const [options, callback] = net._normalizeArgs(args), web = this instanceof http.Server || this instanceof https.Server || this instanceof http2;
-    if (!web || !options.port || ownPort) return listen.apply(this, args);
-    ownPort = Number(options.port);
-    this.once("listening", () => record({ type: "serve" }));
-    this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: ownPort, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
+    const [options, callback] = net._normalizeArgs(args), asked = Number(options.port), web = isWeb(this);
+    if (!asked || (asked === appPort && !web)) return listen.apply(this, args);
+    const chosen = isMain(this, asked);
+    this.once("listening", () => {
+      const port = chosen ? appPort : this.address()?.port;
+      // Workers of a cluster share a port, and write the same.
+      try { if (movedTo(asked) !== port) fs.writeFileSync(movedFile(asked), String(port)); } catch { /* run ended */ }
+      // Some apps open a port only to see if it is free.
+      if (!web) this.once("close", () => { if (movedTo(asked) === port) fs.rmSync(movedFile(asked), { force: true }); });
+      record({ type: "opened", port: asked, web });
+      if (web) record({ type: "serve" });
+    });
+    if (chosen) {
+      main = this;
+      const free = () => { if (main === this) main = undefined; };
+      this.once("close", free); this.once(errorMonitor, free);
+      this.once("listening", () => setTimeout(() => record({ type: "listen", port: appPort, own: asked, secure: !(this instanceof http.Server), routes: routes?.() }), 200).unref());
+    }
     // The tool asks on 127.0.0.1. An app on "localhost" can be on ::1 only, so give any single address up for it.
     const single = options.host && !/^(0\.0\.0\.0|::)$/.test(options.host);
-    return listen.call(this, { ...options, port: appPort, ...(single && { host: "127.0.0.1" }) }, callback ?? undefined);
+    return listen.call(this, { ...options, port: chosen ? appPort : 0, ...(single && { host: "127.0.0.1" }) }, callback ?? undefined);
   };
 
   function connect(...args) {
     const [options, callback] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
     const port = Number(options.port), host = options.host || "localhost";
     const local = /^(localhost|127\.|::1$)/.test(host);
-    if (local && ownPort && [ownPort, appPort].includes(port) && !this[INTERNAL]) return original.call(this, { ...options, host: "127.0.0.1", port: appPort }, callback);
+    const moved = local && !this[INTERNAL] ? movedTo(port) : undefined;
+    if (moved) return original.call(this, { ...options, host: "127.0.0.1", port: moved }, callback);
     if (this[INTERNAL] || options.path || !port || (local && port === appPort)) return original.apply(this, args);
     const key = `${host}:${port}`;
     readControl();

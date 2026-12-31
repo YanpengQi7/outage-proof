@@ -5,13 +5,13 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { annotations, table } from "./result.mjs";
 
-const { OP_START, OP_DIRECTORY = ".", OP_PATHS, OP_HEADERS, OP_FAULTS, OP_OUTAGE, OP_PARALLEL, OP_FAIL, OP_COMMENT, OP_TOKEN, ...env } = process.env;
+const { OP_START, OP_DIRECTORY = ".", OP_PATHS, OP_HEADERS, OP_PORT, OP_FAULTS, OP_OUTAGE, OP_PARALLEL, OP_FAIL, OP_COMMENT, OP_TOKEN, ...env } = process.env;
 if (Number(process.versions.node.split(".")[0]) < 22) { console.log(`::error::outage-proof needs Node.js 22 or newer, and this job has ${process.versions.node}. Add actions/setup-node before it.`); process.exit(2); }
 
 const lines = text => (text ?? "").split("\n").map(l => l.trim()).filter(Boolean);
 const option = (name, value) => value ? [name, value] : [];
 const args = ["--fresh", ...lines(OP_PATHS).flatMap(p => ["--path", p]), ...lines(OP_HEADERS).flatMap(h => ["--header", h]),
-  ...option("--faults", OP_FAULTS), ...option("--outage", OP_OUTAGE), ...option("--parallel", OP_PARALLEL), ...(OP_START ? ["--", OP_START] : [])];
+  ...option("--port", OP_PORT), ...option("--faults", OP_FAULTS), ...option("--outage", OP_OUTAGE), ...option("--parallel", OP_PARALLEL), ...(OP_START ? ["--", OP_START] : [])];
 const cwd = resolve(OP_DIRECTORY || "."), out = join(cwd, ".outage-proof");
 // A result from before must not pass for this one.
 rmSync(join(out, "report.json"), { force: true });

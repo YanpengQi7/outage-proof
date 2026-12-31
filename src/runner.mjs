@@ -58,7 +58,7 @@ async function startApp(config) {
   const child = spawn(config.start.replaceAll("{port}", String(config.port)), {
     cwd: config.cwd, shell: true, detached: true, stdio: ["ignore", log, log],
     // Last comes the folder of this Node.js, for a shell that has no other.
-    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
+    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.web && { OUTAGE_PROOF_WEB_PORT: String(config.web === "PORT" ? config.port : config.web) }), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
       NODE_OPTIONS: `${config.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(HOOK)}`.trim() },
   });
   closeSync(log);
@@ -68,6 +68,8 @@ async function startApp(config) {
   app.servers = () => [...new Set(app.events().filter(e => e.type === "serve").map(e => e.pid))];
   /** Those that ended with an error since then, while the start command may go on. A signal leaves no exit event. */
   app.lost = (since, before) => app.servers().filter(pid => !alive(pid)).map(pid => app.events().findLast(e => e.type === "exit" && e.pid === pid) ?? { t: before.includes(pid) ? Date.now() : 0, code: null }).filter(e => e.code !== 0 && e.t >= since);
+  /** The ports that the app asked for. It got others, so that copies do not get in each other's way. */
+  app.opened = webOnly => [...new Set(app.events().filter(e => e.type === "opened" && (e.web || !webOnly)).map(e => e.port))];
   child.on("exit", (code, signal) => { app.exited = { code, signal }; });
   const signal = s => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
   /** Ask the app to stop. Returns how long that took, or undefined if it is still running after limitMs. */
@@ -79,6 +81,7 @@ async function startApp(config) {
     return Math.round(performance.now() - started);
   };
   app.stop = async () => {
+    if (!running.has(child.pid)) return;
     signal("SIGTERM");
     for (let i = 0; i < 20 && !app.exited; i++) await sleep(50);
     signal("SIGKILL");
@@ -94,7 +97,7 @@ async function startApp(config) {
   for (;;) {
     if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port. Start command: ${config.start}`);
     if (await new Promise(r => { const s = net.connect(config.port, "127.0.0.1", () => { s.destroy(); r(true); }); s.on("error", () => r(false)); })) break;
-    if (Date.now() > deadline) await failed(`The app did not serve HTTP within ${config.bootMs / 1000} seconds. Start command: ${config.start}`);
+    if (Date.now() > deadline) await failed(`The app did not serve HTTP${config.webPort ? ` on port ${config.webPort}` : ""} within ${config.bootMs / 1000} seconds.${config.webPort && app.opened().length ? ` It opened port ${app.opened().join(", ")}.` : ""} Start command: ${config.start}`);
     await sleep(100);
   }
   await sleep(300);
@@ -142,13 +145,22 @@ async function improved(config, app, failing, limitMs) {
 export async function discover(config, delayMs = 0) {
   const MOST = 40, also = config.also ?? [];
   const app = await startApp({ ...config, routes: !config.probes }), started = Date.now();
-  const connections = () => app.events().filter(e => e.key), keys = events => [...new Set(events.map(e => e.key))];
+  // One process of the app can call another. That is not a service.
+  const own = key => isLocal(key) && app.opened().includes(Number(key.slice(key.lastIndexOf(":") + 1)));
+  const connections = () => app.events().filter(e => e.key && !own(e.key)), keys = events => [...new Set(events.map(e => e.key))];
   let readyAfter, background, startup;
+  // An app can open several web servers. The first one was taken for the app, but one that asks for PORT is a better choice.
+  const unsure = config.web === undefined, mainPort = () => app.events().find(e => e.type === "listen")?.own;
+  const mistaken = () => unsure && mainPort() !== config.port && app.opened(true).includes(config.port);
+  const again = async () => { await app.stop(); return discover({ ...config, web: "PORT" }, delayMs); };
   const sites = {};
   try {
     await sleep(delayMs);
     const idleFrom = Date.now();
     await sleep(1000);
+    if (mistaken()) return await again();
+    // From now on, every copy uses the same server.
+    if (unsure && mainPort()) config = { ...config, web: mainPort() === config.port ? "PORT" : mainPort() };
     background = new Set(keys(connections().filter(e => e.t >= idleFrom)));
     startup = connections();
     const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
@@ -182,6 +194,7 @@ export async function discover(config, delayMs = 0) {
     // The app may have needed more time. Some guessed paths never work, so wait less when others do.
     const failing = (probes.length ? tried.filter(p => !healthy(p)) : tried).slice(0, MOST);
     const last = !delayMs && await improved(config, app, failing, config.probes || !probes.length || failing.some(p => also.includes(p.path)) ? config.readyMs : 5000);
+    if (mistaken()) return await again();
     // Early requests leave open connections behind, so such an app is mapped again in a fresh copy.
     if (last) readyAfter = last - started;
     else return await finish(probes, tried);
@@ -209,7 +222,7 @@ export async function discover(config, delayMs = 0) {
     for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, web: config.web, otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 
@@ -308,7 +321,7 @@ export async function runScenario(config, map, dependency, fault, first = false)
 function explain(events) {
   const all = events.filter(e => e.type === "crash"), errors = all.filter(e => e.kind !== "process_exit");
   // npm and other parents end themselves too, so only a server counts.
-  const servers = new Set(events.filter(e => e.type === "listen").map(e => e.pid)), exit = all.findLast(e => e.kind === "process_exit" && servers.has(e.pid));
+  const servers = new Set(events.filter(e => e.type === "serve").map(e => e.pid)), exit = all.findLast(e => e.kind === "process_exit" && servers.has(e.pid));
   // An app can also end itself after an error that it caught globally. Then the error says more.
   const reports = exit && !errors.some(e => e.pid === exit.pid && exit.t - e.t < 10_000) ? [exit] : errors, last = reports.at(-1);
   const found = last && (reports.findLast(e => e.origin.length && e.message === last.message) ?? last);
@@ -321,7 +334,10 @@ function summarize(results) {
 export async function inspect(input, report = () => {}) {
   const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, outageMs: 3000, recoverMs: 30_000, settleMs: 3000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
   config.port ??= await freePorts(config.parallel + 1);
+  // A server that reads PORT must open the chosen port too.
+  if (config.webPort) Object.assign(config, { web: config.webPort, env: { PORT: String(config.webPort), ...config.env } });
   const map = await discover(config);
+  config.web = map.web;
   const usable = map.probes.filter(p => p.healthy), used = new Set(usable.flatMap(p => p.dependencies));
   // The app can also use a service on its own, e.g. a subscriber opened at startup.
   const dependencies = usable.length ? [...new Set([...used, ...map.startup])] : [];

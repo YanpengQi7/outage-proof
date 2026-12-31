@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Work with apps that open more than one port, such as a second server for metrics or an API and a website in two processes. The copies took the ports from each other, so a run ended with `EADDRINUSE`, or reported problems that the app does not have.
+- Test the server that listens on `$PORT`, even if the app opens another one first. Add `--port <n>` to choose one in an app that does not read `PORT`.
+
 ## 0.3.1 (2026-12-30)
 
 - Test an app that listens only on IPv6, which is what `localhost` can mean on macOS. 0.3.0 waited a minute and then said that the app did not listen.
