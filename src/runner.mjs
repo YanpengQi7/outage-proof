@@ -240,7 +240,7 @@ export async function discover(config, delayMs = 0) {
     }
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), unseen: [...new Set(app.events().filter(e => e.type === "unseen").map(e => e.service))], background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 

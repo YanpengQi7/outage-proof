@@ -19,6 +19,13 @@ async function check(port, fixed, probes, { env, tls, ...options } = {}) {
     return { key: `127.0.0.1:${upstream.address().port}`, report: await inspect({ cwd, port, probes, start: "exec node app.mjs", env: { UPSTREAM: url, FIXED: fixed ? "1" : "0", ...env }, stopMs: 3000, budgetMs: 7000, recoverMs: 1000, slowMs: 1500, load: 20, parallel: 3, ...options }) };
   } finally { upstream.closeAllConnections(); upstream.close(); }
 }
+/** The same, with options that need the address of the upstream. */
+async function checkUrl(port, fixed, probes, options) {
+  const upstream = http.createServer((_, res) => res.end("42")).listen(0, "127.0.0.1");
+  await new Promise(r => upstream.once("listening", r));
+  const key = `127.0.0.1:${upstream.address().port}`;
+  try { return { key, report: (await check(port, fixed, probes, options(key))).report }; } finally { upstream.closeAllConnections(); upstream.close(); }
+}
 const kinds = (report, fault) => report.findings.filter(f => f.fault === fault).map(f => f.kind).sort();
 
 describe("outage-proof", { concurrency: 5 }, () => {
@@ -206,6 +213,20 @@ test("tests an app whose port is searched for or random, and does not take its o
     assert.deepEqual([report.map.seen, report.map.probes[0].dependencies], [[key], [key]]);
     assert.deepEqual([report.scenarios.length, report.untested, report.findings], [1, [], []]);
   }
+});
+test("breaks the connections that Prisma opens from its native library", async () => {
+  const run = (port, fixed, params = "") => {
+    const options = { start: "exec node engine.mjs", faults: ["down", "hang"], load: 2, budgetMs: 4000 };
+    return checkUrl(port, fixed, ["/users", "/static"], at => ({ ...options, env: { NODE_OPTIONS: `--require ${JSON.stringify(join(cwd, "prisma.cjs"))}`, DATABASE_URL: `postgresql://me:p%40ss@${at}/shop${params}` } }));
+  };
+  const [broken, fixed, tls] = await Promise.all([run(26550, false), run(26560, true), run(26570, true, "?sslmode=require")]);
+  assert.deepEqual(broken.report.map.probes.map(p => p.dependencies), [[broken.key], []]);
+  assert.deepEqual([kinds(broken.report, "down"), kinds(broken.report, "hang")], [[], ["long_wait"]]);
+  const outcomes = broken.report.scenarios.find(s => s.fault === "down").dependent[0].outcomes;
+  assert.deepEqual(outcomes, { 503: 2 });
+  assert.deepEqual([fixed.report.scenarios.length, fixed.report.findings], [2, []]);
+  // TLS can depend on the name of the server, so such a connection stays as it is, and the run says so.
+  assert.deepEqual([tls.report.map.unseen, tls.report.map.probes.map(p => p.status), tls.report.scenarios], [[tls.key], [200, 200], []]);
 });
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {

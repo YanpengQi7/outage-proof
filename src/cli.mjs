@@ -116,6 +116,7 @@ try {
       for (const m of map.missing) say(yellow(`note   the app could not reach ${m.service} (${m.code}) before anything was broken. Is it running?`));
       const failing = map.tried.filter(p => !(p.status < 500) && !map.probes.some(q => q.path === p.path));
       if (failing.length) say(yellow(`note   not tested, because they fail without an outage: ${list(failing.map(p => `${p.path} (${p.status ?? p.error})`))}`));
+      for (const service of map.unseen) say(yellow(`note   Prisma connects to ${service} by itself, so that connection cannot be broken.`));
       const other = untested.filter(d => !missing.includes(d));
       if (other.length) say(yellow(`note   not tested: ${other.join(", ")}. Only endpoints that are not in the list above use it.`));
       if (event.neverStops && total) say(yellow("note   the app does not stop on SIGTERM even when all is well, so shutdown is not tested."));

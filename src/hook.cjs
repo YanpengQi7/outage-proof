@@ -103,6 +103,17 @@ function install() {
   for (const m of [http, https]) { remember(m, "request"); remember(m, "get"); }
   syncBuiltinESMExports();
 
+  require("./prisma.cjs")({
+    listen: net.Server.prototype.listen,
+    isDown: key => modeOf(key) === "down",
+    connected(client, target) {
+      client.unref(); client.on("error", () => {});
+      record({ type: "connect", key: target.key, mode: modeOf(target.key) });
+      bridge(client, target);
+    },
+    seen: service => record({ type: "unseen", service }),
+  });
+
   const callSite = () => { const here = stackSite(); return here && !here.includes("node_modules") ? here : origin.getStore() ?? here; };
   function stackSite() {
     const limit = Error.stackTraceLimit;

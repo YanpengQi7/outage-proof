@@ -6,6 +6,7 @@
 - Look at compared paths also in an app that has routes, for example an endpoint that a middleware answers. There, only those that use a service are added.
 - When nothing could be tested and the app seems to accept only `POST`, `PUT` or `PATCH`, end with a command that has its real path. Such a request is still never sent without `--path`.
 - Do not compare with a run that tested nothing. After the suggested `--path`, the endpoints of such a run were listed as "no longer works", with exit code 1.
+- Test the database of apps that use Prisma 4, 5 or 6. These versions connect from a native library, which was not seen, so a run ended with "Nothing was tested", or tested everything but the database. A connection to a hosted database, or one with TLS settings in its address, still cannot be broken, and the run now says so.
 
 ## 0.4.2 (2026-12-31)
 

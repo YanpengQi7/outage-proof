@@ -164,6 +164,8 @@ One way to fix a stuck shutdown is [bowout](https://github.com/YanpengQi7/bowout
 
 A script preloaded with `NODE_OPTIONS` sends the app's outgoing TCP connections through a small proxy inside the same process. That shows which endpoint uses which service, and lets each one be broken on its own. TLS keeps working because the traffic is never decrypted. Your services are not touched: only this copy's connections to them are.
 
+Prisma up to version 6 connects from a native library instead. It is given the address of that proxy when it starts. This is done for PostgreSQL and MySQL on this machine or network, but not for a hosted database or an address with TLS settings, because those can depend on the server's name. Newer versions connect through a normal client.
+
 ## When to use something else
 
 `outage-proof` tests a whole app that you already have. It finds the connections itself and has a fixed set of outages and checks, so there are no tests to write. Other tools fit other questions:
@@ -181,7 +183,7 @@ A script preloaded with `NODE_OPTIONS` sends the app's outgoing TCP connections 
 - Node.js apps that serve HTTP only.
 - Endpoints are found from routes, links and source code. A path that is put together from variables is found only in Express, NestJS and Fastify apps. Without a route, a path is found if the code compares it with the one of the request: as text, a regular expression, a list or a constant from the same file. At most eight endpoints are chosen, so check the list it prints. Unless you use `--path`, it sends only `GET` requests, even to an app that accepts nothing but `POST`, and skips paths that look destructive, such as `/logout`. A `GET` that changes data under an ordinary name will still be called. Use `--path` to choose exactly what is tested.
 - An app that ignores `SIGTERM` even when all is well is not tested for a stuck shutdown.
-- Services reached through a Unix socket are not seen.
+- Services reached through a Unix socket are not seen. Neither are those that a native library connects to, except for Prisma (see [How it works](#how-it-works)).
 - An outage lasts three seconds, or longer while requests are waiting. A client that gives up only after a longer outage is not caught without `--outage`.
 - `down` drops connections that are idle. Connections in the middle of a query are dropped at the end of `hang`.
 - An answer that says "all fine" with wrong or missing data is not noticed: only the status code is compared.
