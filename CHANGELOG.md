@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-31)
 
 Found by running it on Directus, Strapi, Ghost, Uptime Kuma, Wiki.js, Etherpad, NodeBB and Payload.
 
