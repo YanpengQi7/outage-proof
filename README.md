@@ -154,7 +154,7 @@ Add `--outage 30` for outages of 30 seconds. Some clients stop trying to connect
 
 Everything except a long wait must happen again in a second fresh copy before it is reported.
 
-Every run also writes `.outage-proof/report.json` with all requests, times and findings, for your own scripts. Exit code `1` means a serious problem or a lost endpoint, `0` means none, and `2` means nothing could be tested, for example because no endpoint answered, or that the run stopped early. After an early stop, `fix.md` has what was found until then, and `report.json` is not changed. Long waits and stuck shutdowns alone do not fail the run.
+Every run also writes `.outage-proof/report.json` with all requests, times and findings, for your own scripts. Exit code `1` means a serious problem or a lost endpoint, `0` means none, and `2` means nothing could be tested, for example because no endpoint answered, or that the run stopped early. After an early stop, `fix.md` has what was found until then. If that is nothing, it stays as it was, like `report.json` always does. Long waits and stuck shutdowns alone do not fail the run.
 
 The shutdown check comes from a bug I first found by hand in n8n ([n8n#48549](https://github.com/n8n-io/n8n/issues/48549)): when PostgreSQL goes silent, n8n doesn't stop in time. The check reports n8n 2.50.18, and passes a build with [my proposed fix](https://github.com/n8n-io/n8n/pull/48550), which stops in about 15 seconds.
 
