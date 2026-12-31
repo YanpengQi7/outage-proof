@@ -208,7 +208,7 @@ test("does not take the second server that Fastify opens for localhost for anoth
 });
 test("tests an app whose port is searched for or random, and does not take its own servers for services", async () => {
   const options = { start: "exec node ports.mjs", faults: ["down"], bootMs: 5000 };
-  const both = await Promise.all([check(26480, true, ["/"], { ...options, env: { SEARCH: "1", API: "26542", METRICS: "26540" } }), check(26490, true, ["/"], { ...options, env: { RANDOM: "1" } })]);
+  const both = await Promise.all([check(26480, true, ["/"], { ...options, env: { SEARCH: "1", API: "26542", METRICS: "26540" } }), check(26490, true, ["/"], { ...options, env: { ANY_PORT: "1" } })]);
   for (const { key, report } of both) {
     assert.deepEqual([report.map.seen, report.map.probes[0].dependencies], [[key], [key]]);
     assert.deepEqual([report.scenarios.length, report.untested, report.findings], [1, [], []]);

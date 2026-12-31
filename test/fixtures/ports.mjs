@@ -9,7 +9,8 @@ if (process.env.SEARCH) {
   const { port } = probe.address(); await new Promise(r => probe.close(r));
   serve(async () => await get(`http://127.0.0.1:${inner.address().port}/`) + await get(process.env.UPSTREAM)).listen(port);
   const inner = serve(() => "inner").listen(METRICS); // Called by the port that it says it has.
-} else if (process.env.RANDOM) serve(() => get(process.env.UPSTREAM)).listen(20_000 + process.pid % 5000);
+  // Not called RANDOM: that is a variable of bash, which is the sh of macOS and does not pass it on.
+} else if (process.env.ANY_PORT) serve(() => get(process.env.UPSTREAM)).listen(20_000 + process.pid % 5000);
 else if (ROLE !== "web" && !process.env.BOTH) {
   serve(() => "metrics").listen(METRICS);
   net.createServer(socket => socket.end()).listen(Number(METRICS) + 1);
@@ -18,6 +19,6 @@ else if (ROLE !== "web" && !process.env.BOTH) {
 // Like Fastify on "localhost": a second server for the other address, with the port of the first one.
 if (process.env.BOTH) {
   const answer = (_, res) => res.end("both"), first = http.createServer(answer).listen(API, "localhost", () => http.createServer(answer).on("error", () => {}).listen(first.address().port, "127.0.0.2"));
-} else if (!process.env.SEARCH && !process.env.RANDOM)
+} else if (!process.env.SEARCH && !process.env.ANY_PORT)
 // Later than the others, as after connecting to a database.
 if (ROLE !== "api") setTimeout(() => serve(url => url === "/list" ? get(`http://localhost:${API}/`) : "home").listen(WEB || process.env.PORT), 200);
