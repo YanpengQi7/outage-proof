@@ -195,6 +195,10 @@ test("tests the server on the chosen port", async () => {
   assert.deepEqual([first.report.map.web, first.report.map.otherWeb, first.report.map.probes[0].dependencies], [26520, [26522, 26523], []]);
   assert.deepEqual([chosen.report.map.web, chosen.report.map.probes[0].dependencies], [26523, [chosen.key]]);
 });
+test("does not take the second server that Fastify opens for localhost for another one", async () => {
+  const { report } = await check(26470, true, ["/"], { start: "exec node ports.mjs", env: { API: "26532", BOTH: "1" }, faults: ["down"], bootMs: 5000 });
+  assert.deepEqual([report.map.web, report.map.otherWeb, report.map.probes[0].status], [26532, [], 200]);
+});
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });
