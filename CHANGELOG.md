@@ -10,7 +10,7 @@ Found by running it on Directus, Strapi, Ghost, Uptime Kuma, Wiki.js, Etherpad, 
 - Do not link an endpoint to a service because the app did a job at that moment that it does only once, such as a check for updates.
 - Break a service before its first use also in an app that connects at its very first request, whichever it is. A request to another endpoint made that connection too early, and the app seemed to cope.
 - When no problem was found, but no tested endpoint uses a service that the app connects to, say so.
-- When the start command goes to the background, such as the one of NodeBB, say so, and end the app. It kept running, connected to the database.
+- When the start command goes to the background, such as the one of NodeBB, say so, and end the app. It kept running, connected to the database. A start command that first waits for the app was reported as a crash.
 - Do not stop with `Expected ',' or '}' after property value in JSON` when the app writes an event at the moment when it is read.
 
 ## 0.5.0 (2026-12-31)

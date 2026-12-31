@@ -59,6 +59,7 @@ const unreachable = events => {
 };
 /** The app can be writing the last line at this moment, so it only counts with its end. */
 const finished = text => text.split("\n").slice(0, -1).filter(Boolean);
+const BACKGROUND = "The start command ended, but the app went on in the background, where it cannot be tested. Pass one that stays in the foreground, such as: npx outage-proof -- node server.js.";
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 /**
@@ -128,7 +129,7 @@ async function startApp(config) {
     return false;
   };
   for (;;) {
-    if (app.exited?.code === 0 && await inBackground()) await failed(`The start command ended, but the app went on in the background, where it cannot be tested. Pass one that stays in the foreground, such as: npx outage-proof -- node server.js.`);
+    if (app.exited?.code === 0 && await inBackground()) await failed(BACKGROUND);
     if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port.`);
     if (await new Promise(r => { const s = net.connect(config.port, "127.0.0.1", () => { s.destroy(); r(true); }); s.on("error", () => r(false)); })) break;
     if (Date.now() > deadline) await failed(`The app did not serve HTTP${config.webPort ? ` on port ${config.webPort}` : ""} within ${config.bootMs / 1000} seconds.${config.webPort && app.opened().length ? ` It opened port ${app.opened().join(", ")}.` : ""}`);
@@ -283,6 +284,8 @@ export async function discover(config, delayMs = 0) {
   }
 
   async function finish(probes, tried, registered) {
+    // It can wait for the app to answer before it ends. Every copy would then look as if it had crashed.
+    if (app.exited?.code === 0 && app.servers().some(alive)) await app.fail(BACKGROUND);
     if (app.exited && !probes.some(p => p.healthy)) await app.fail(`The app opened a port and then exited (${app.exited.signal ?? `code ${app.exited.code}`}).`);
     for (const e of connections()) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
     // The app also uses these on its own, so traffic cannot be tied to a request.

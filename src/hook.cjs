@@ -26,7 +26,7 @@ function install() {
 
   const readControl = () => {
     const before = control;
-    try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); began = true; } catch (error) { if (began && error.code === "ENOENT") leave(); return; /* or being rewritten */ }
+    try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch (error) { if (error.code === "ENOENT") leave(); return; /* or being rewritten */ }
     for (const b of bridges) {
       const was = before[b.key] || "pass", now = modeOf(b.key);
       // Leaving "hang" resets connections, so held requests never reach the real service.
@@ -34,7 +34,8 @@ function install() {
     }
   };
   // The folder is deleted once the app has been stopped. A process that is still there went to the background, and nobody else would end it.
-  let began = false, leaving = false;
+  // One without the folder from its start replaces another that has just left.
+  let leaving = false;
   const leave = () => {
     if (leaving) return;
     leaving = true;

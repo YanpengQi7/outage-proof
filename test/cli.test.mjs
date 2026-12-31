@@ -208,6 +208,28 @@ const app = spawn(process.execPath, ["main.mjs"], { detached: true, stdio: "igno
   process.kill(pid, "SIGKILL");
   assert.fail("The app is still running.");
 }));
+test("ends an app in the background with all its processes, also one that is started again at that moment", () => withApp(async (run, cwd) => {
+  // It starts its worker again until it is ended itself.
+  writeFileSync(join(cwd, "loader.mjs"), `import { fork } from "node:child_process"; process.on("SIGTERM", () => {});
+(function start() { fork("worker.mjs").on("exit", () => setTimeout(start, 400)); })();`);
+  writeFileSync(join(cwd, "worker.mjs"), `import { appendFileSync } from "node:fs"; setInterval(() => appendFileSync("alive", "."), 50); setTimeout(() => process.exit(), 15_000);`);
+  writeFileSync(join(cwd, "start.mjs"), `import { spawn } from "node:child_process"; spawn(process.execPath, ["loader.mjs"], { detached: true, stdio: "ignore" }).unref();
+setTimeout(() => {}, 1000);`);
+  const { code, text } = await run(["--", "node start.mjs"]);
+  assert.equal(code, 2, text);
+  await new Promise(r => setTimeout(r, 2000));
+  const before = readFileSync(join(cwd, "alive"), "utf8");
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(readFileSync(join(cwd, "alive"), "utf8"), before);
+}));
+test("does not report a crash when the start command waits for the app in the background and then ends", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "start.mjs"), `import { spawn } from "node:child_process"; spawn(process.execPath, ["main.mjs"], { detached: true, stdio: "ignore" }).unref();
+while (!await fetch("http://127.0.0.1:" + process.env.PORT).catch(() => {})) await new Promise(r => setTimeout(r, 50));
+setTimeout(() => {}, 1000);`);
+  const { code, text } = await run(["--faults", "down", "--path", "/orders", "--", "node start.mjs"], { FIXED: "1" });
+  assert.match(text, /the app went on in the background/);
+  assert.equal(code, 2, text);
+}));
 test("says when no endpoint uses a service that the app connects to, and when the app was not seen at all", () => withApp(async (run, cwd) => {
   writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
 setInterval(() => fetch(process.env.UPSTREAM).catch(() => {}), 500); await fetch(process.env.UPSTREAM);
