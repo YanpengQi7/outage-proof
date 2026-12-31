@@ -65,7 +65,8 @@ const sections = names.map(n => {
   const { fix, tried = {}, listen } = CLIENTS[n], notes = [];
   const fixes = Object.entries(fix).map(([k, c]) => [WHEN[k], result(rowsOf(n, k, "default"), k), change(n, c), result(rowsOf(n, k, "fix", c), k)]);
   if (listen && rowsOf(n, "restart", "default").some(r => r.died)) fixes.push(["The server restarts while the client is idle", result(rowsOf(n, "restart", "default"), "restart"), "[a listener for `error`](#listen-for-errors)", result(rowsOf(n, "restart", "fix"), "restart")]);
-  const others = Object.entries(tried).flatMap(([k, list]) => list.map(c => [WHEN[k], change(n, c), result(rowsOf(n, k, "tried", c), k)]));
+  // A setting that was added to clients.mjs after the last measurement is left out until the next one.
+  const others = Object.entries(tried).flatMap(([k, list]) => list.map(c => [c, rowsOf(n, k, "tried", c)]).filter(([, rows]) => rows.length).map(([c, rows]) => [WHEN[k], change(n, c), result(rows, k)]));
   const stuck = rowsOf(n, "connect", "default").filter(r => r.again?.ok === false);
   if (stuck.length) notes.push(`After the first query failed, the server answered again, but the next query on the same client failed at once with \`${stuck[0].again.error}\`. An explicit \`connect()\` made the client work again.`);
   if (n === "postgres" && rowsOf(n, "query", "fix").every(r => r.ms > 4000)) notes.push("The error comes later than `query_timeout`, because the client first asks the server to cancel the query and waits `cancel_timeout` for that, 5 seconds by default.");
