@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -13,14 +13,20 @@ export const FAULTS = ["down", "hang", "stop"];
 export const copies = cores => Math.max(1, Math.min(4, cores - 1));
 const running = new Map();
 process.on("exit", () => {
+  for (const dir of running.values()) endPm2(dir);
   for (const [pid, dir] of running) {
+    for (let i = 0; i < 60 && pm2Runs(dir); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
-    endPm2(dir);
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* left to the system */ }
   }
 });
-/** pm2 leaves the group of the start command when it goes to the background. It stops the app itself. */
-const endPm2 = dir => { try { process.kill(Number(readFileSync(join(dir, "pm2", "pm2.pid"), "utf8")) || undefined, "SIGTERM"); } catch { /* no pm2 */ } };
+/**
+ * pm2 leaves the group of the start command when it goes to the background. It stops the app itself.
+ * Before it ends, it writes the app's whole environment to its folder, so the folder is deleted after that.
+ */
+const pm2File = dir => join(dir, "pm2", "pm2.pid");
+const signalPm2 = (dir, signal) => { try { return process.kill(Number(readFileSync(pm2File(dir), "utf8")) || undefined, signal); } catch { return false; /* no pm2 */ } };
+const endPm2 = dir => signalPm2(dir, "SIGTERM"), pm2Runs = dir => signalPm2(dir, 0) && existsSync(pm2File(dir));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** One request on its own connection. A probe is "/path" or "POST /path {json}". Never throws. */
@@ -89,8 +95,9 @@ async function startApp(config) {
     if (!running.has(child.pid)) return;
     signal("SIGTERM");
     for (let i = 0; i < 20 && !app.exited; i++) await sleep(50);
-    signal("SIGKILL");
     endPm2(dir);
+    for (let i = 0; i < 200 && pm2Runs(dir); i++) await sleep(50);
+    signal("SIGKILL");
     running.delete(child.pid);
     // Something of the app can still be writing there.
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* left to the system */ }
