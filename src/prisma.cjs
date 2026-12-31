@@ -7,6 +7,15 @@ const SERVICE = /^((?:postgres(?:ql)?|mysql):\/\/(?:[^@/?#]*@)?)(\[[^\]]+\]|[^@:
 /** Only for names that TLS cannot depend on. A hosted database can need its own name to accept a connection. */
 const plain = (host, url) => (/^(\[.*\]|[\d.]+|[^.]+)$/.test(host) && !/[?&](sslmode=(?!disable|prefer)|sslaccept=|sslcert=|sslidentity=|host=|socket=)/i.test(url));
 
+/** The service in an address, without the user and the password, which can hold any character. */
+function named(url) {
+  const [main, ...rest] = url.slice(url.indexOf("://") + 3).split(url.startsWith("sqlserver:") ? ";" : /\?(?=\w+=|$)/);
+  const service = main.slice(main.lastIndexOf("@") + 1).split(/[/?]/)[0];
+  // A password for SQL Server or for a certificate comes later in the address. If it is not clear where the first part ends, name nothing.
+  const clear = url.startsWith("sqlserver:") || !rest.join().includes("@");
+  return clear && /^((\[[^\]]+\]|[^\s:@,[\]]+)(:\d+)?(,(?=.)|$))+$/.test(service) ? service : "its database";
+}
+
 /** Calls connected(client, target) for each connection that the library opens, and seen(service) for one that cannot be moved. */
 module.exports = function watchPrisma({ listen, isDown, connected, seen }) {
   const doors = new Map();
@@ -30,8 +39,7 @@ module.exports = function watchPrisma({ listen, isDown, connected, seen }) {
   function move(url) {
     const [whole, before, name, given] = SERVICE.exec(url) ?? [];
     if (!whole || !plain(name, url)) {
-      // Everything up to the last @ can hold the password.
-      if (/^(postgres(ql)?|mysql|mongodb(\+srv)?|sqlserver):/.test(url)) seen(url.slice(Math.max(url.lastIndexOf("@"), url.indexOf("://") + 2) + 1).split(/[/?;]/)[0]);
+      if (/^(postgres(ql)?|mysql|mongodb(\+srv)?|sqlserver):/.test(url)) seen(named(url));
       return url;
     }
     const host = name.replace(/^\[|\]$/g, ""), port = Number(given ?? (url.startsWith("mysql") ? 3306 : 5432)), key = `${host}:${port}`;
