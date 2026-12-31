@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 (2026-12-31)
 
 - Test an app that finds its port with `detect-port`, or takes a random one. Since 0.4.0 the run ended with "The app did not serve HTTP within 60 seconds".
 - Find the endpoints of a server without a framework, which are only comparisons such as `req.url === "/orders"`. A first run on such an app ended with "0 endpoints". Paths that are compared together with another method than `GET` are left out, and nothing changes for apps whose routes were found before.
