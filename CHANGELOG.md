@@ -7,6 +7,14 @@
 - When nothing could be tested and the app seems to accept only `POST`, `PUT` or `PATCH`, end with a command that has its real path. Such a request is still never sent without `--path`.
 - Do not compare with a run that tested nothing. After the suggested `--path`, the endpoints of such a run were listed as "no longer works", with exit code 1.
 - Test the database of apps that use Prisma 4, 5 or 6. These versions connect from a native library, which was not seen, so a run ended with "Nothing was tested", or tested everything but the database. A connection to a hosted database, or one with TLS settings in its address, still cannot be broken, and the run now says so.
+- Do not link an endpoint to a service that the app itself uses at that moment, such as a BullMQ worker that asks for jobs or the heartbeat of the MongoDB client. The wrong endpoint was tested, and the run could end with "No problems found".
+- Notice a service that only the very first request uses, such as a client that connects then. Its outage was not tested.
+- Do not call a problem fixed when its endpoint now answers with 401 or another error, for example because `--header` was left out, or when `--path` chose other endpoints. In the second case the run also said that the old endpoints no longer work, and exited with 1.
+- Find the endpoints of an Express app that is mounted in another one, such as Bull Board, routes that are given as a list, and the page that `/` redirects to. Leave out images and styles.
+- Name the endpoints that need a login or that hit the app's rate limit. They were left out without a word.
+- Give each copy of the app its own pm2. With `pm2 start` as the start script, a run ended with "The app did not serve HTTP within 60 seconds".
+- When there is no `start` script, name the `dev` script to use. When the app opens its port and then exits, show what it printed.
+- In `fix.md`, link to the measured time limits of the usual database clients. Do not show a library's own source file as the app's.
 
 ## 0.4.2 (2026-12-31)
 

@@ -13,11 +13,15 @@ export function startCommand(cwd) {
   const entry = ["server.js", "app.js", "index.js", pkg.main].find(f => f && existsSync(join(cwd, f)));
   if (entry) return `node ${JSON.stringify(entry)}`;
   if (pkg.workspaces || existsSync(join(cwd, "pnpm-workspace.yaml"))) throw new Error("No start script found. This looks like a monorepo: run this in the folder of one app instead.");
-  throw new Error("No start script found. Pass the start command: outage-proof -- node server.js");
+  const other = ["dev", "start:dev", "serve", "start:prod"].find(name => pkg.scripts?.[name]);
+  throw new Error(`No start script found. ${other ? `To use the ${other} script, run: npx outage-proof -- npm run ${other}` : "Pass the start command: outage-proof -- node server.js"}`);
 }
 
 /** Whether `npm start` would run another script first, often a build. Every copy would have to repeat it, so none does. */
 export const prestart = cwd => { const { scripts } = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")); return !!(scripts?.start && scripts.prestart); };
+
+/** Whether the app depends on a package with this in its name. */
+export const depends = (cwd, name) => { try { return Object.keys(JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).dependencies ?? {}).some(d => d.includes(name)); } catch { return false; } };
 
 /** Calls use(source, route) for every source file of the app. */
 function eachFile(cwd, use) {
@@ -207,9 +211,11 @@ export const writeCandidates = (writes, given = []) => [...new Set(writes.flatMa
 }))].filter(write => !given.some(g => g === write || g.startsWith(`${write} `)));
 export const links = html => [...html.matchAll(/(?:href|src)=["'](\/(?!\/)[^"'#?]*)/g)].map(m => m[1]);
 
+/** Images, styles and scripts that a page links to. They say nothing that the page does not. */
+const ASSET = /\.(?:svg|png|ico|jpe?g|gif|webp|avif|css|m?js|map|woff2?|ttf)$/i;
 /** A few endpoints that together cover every dependency, plus some that use none. */
 export function choose(probes, limit = 8) {
-  const rank = p => !p.healthy || (p.status >= 400 && !p.dependencies.length) ? 9 : p.status < 400 ? 0 : 1;
+  const rank = p => !p.healthy || ((p.status >= 400 || ASSET.test(p.path)) && !p.dependencies.length) ? 9 : p.status < 400 ? 0 : 1;
   const groups = Object.values(Object.groupBy(probes.filter(p => rank(p) < 9).sort((a, b) => rank(a) - rank(b)), p => [...p.dependencies].sort().join()));
   const chosen = [];
   for (let i = 0; chosen.length < limit && groups.some(g => g[i]); i++) for (const g of groups) if (g[i] && chosen.length < limit && i < 3) chosen.push(g[i]);

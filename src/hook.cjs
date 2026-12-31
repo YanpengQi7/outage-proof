@@ -115,12 +115,21 @@ function install() {
   });
 
   const callSite = () => { const here = stackSite(); return here && !here.includes("node_modules") ? here : origin.getStore() ?? here; };
+  // With source maps, a library can name its own sources, such as src/driver/MysqlDriver.ts, as if they were in the app's folder.
+  const known = new Map();
+  function phantom(line) {
+    const [, file] = /(?:^at |\()(?:async )?(?:file:\/\/)?(\/[^()]*?):\d+:\d+\)?$/.exec(line) ?? [];
+    // A name with % comes from a URL.
+    if (!file || file.includes("%")) return false;
+    if (!known.has(file)) known.set(file, !fs.existsSync(file));
+    return known.get(file);
+  }
   function stackSite() {
     const limit = Error.stackTraceLimit;
     Error.stackTraceLimit = 60;
     const lines = (new Error().stack || "").split("\n").slice(1).map(l => l.trim()).filter(l => /[\\/][^()]*:\d+:\d+\)?$/.test(l) && !l.includes("node:") && !l.includes(__filename));
     Error.stackTraceLimit = limit;
-    const own = lines.find(l => !l.includes("node_modules"));
+    const own = lines.find(l => !l.includes("node_modules") && !phantom(l));
     return (own || lines[0] || "").replace(/^at (async )?/, "").replace("file://", "").replace(`${process.cwd()}/`, "") || undefined;
   }
 

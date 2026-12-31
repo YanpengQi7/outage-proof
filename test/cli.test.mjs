@@ -109,6 +109,29 @@ test("ends with a command to paste when it found nothing to test", () => withApp
   assert.ok(text.includes(`\n  npx outage-proof --faults down --header 'x-key: ...' --path /your-endpoint -- 'KIND='\\''a b'\\'' node main.mjs'\n`), text);
   assert.doesNotMatch(text, /secret|copes|No problems/);
 }));
+test("does not call a problem fixed when the endpoint now needs a login, or when another one is tested", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
+http.createServer(async (req, res) => {
+  if (req.url === "/") { res.writeHead(307, { location: "/orders" }); return res.end(); }
+  if (req.url === "/other") return res.end(await (await fetch(process.env.UPSTREAM, { signal: AbortSignal.timeout(1000) }).catch(() => new Response("away"))).text());
+  if (req.url !== "/orders" || !req.headers.authorization) { res.statusCode = req.url === "/orders" ? 401 : 404; return res.end(); }
+  fetch(process.env.UPSTREAM).then(() => res.end("ok"));
+}).listen(process.env.PORT);`);
+  const args = ["--faults", "down"];
+  const first = await run([...args, "--header", "authorization: secret"]);
+  assert.match(first.text, /\/ 307[^]*\/orders 200 {2}uses 127[^]*the whole app crashes/);
+  const elsewhere = await run([...args, "--path", "/other"]);
+  assert.match(elsewhere.text, /not tested +127[^]*No problems found/);
+  assert.doesNotMatch(elsewhere.text, /no longer works|fixed/);
+  assert.equal(elsewhere.code, 0, elsewhere.text);
+  await run([...args, "--fresh", "--header", "authorization: secret"]);
+  const forgotten = await run(args);
+  assert.match(forgotten.text, /not tested +127[^]*no longer works \/orders \(401\)\. Add the login with --header/);
+  assert.doesNotMatch(forgotten.text, /fixed|No problems/);
+  assert.match(readFileSync(join(cwd, ".outage-proof/fix.md"), "utf8"), /the whole app crashes/);
+  assert.notEqual(forgotten.code, 0);
+  assert.match((await run([...args, "--fresh"])).text, /need a login: \/orders\. Add one with --header/);
+}));
 test("says which service was not running", () => withApp(async (run, cwd) => {
   const port = await freePorts(1), env = { UPSTREAM: `http://127.0.0.1:${port}/`, FIXED: "1" };
   writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
@@ -148,6 +171,17 @@ ${readFileSync(join(cwd, "main.mjs"), "utf8")}`);
   assert.match(text, /The app exited \(code 7\)/);
   assert.match(readFileSync(join(cwd, ".outage-proof/fix.md"), "utf8"), /main\.mjs/);
   assert.equal(readFileSync(join(cwd, ".outage-proof/report.json"), "utf8"), saved);
+}));
+test("gives each copy its own pm2, and names the app's own file when a library's source map hides the library", () => withApp(async (run, cwd) => {
+  writeFileSync(join(cwd, "main.mjs"), `import { mkdirSync } from "node:fs"; import http from "node:http"; import { runInThisContext } from "node:vm";
+mkdirSync(process.env.PM2_HOME);
+globalThis.request = http.request;
+const query = runInThisContext("(url, done) => new (class Driver { constructor() { request(url, done).on('error', () => done()).end(); } })", { filename: process.cwd() + "/src/driver/Library.ts" });
+http.createServer((_, res) => query(process.env.UPSTREAM, () => res.end("ok"))).listen(process.env.PORT);`);
+  const { code, text } = await run(["--faults", "down", "--path", "/"], { PM2_HOME: join(cwd, "pm2") });
+  assert.equal(code, 0, text);
+  const { sites } = JSON.parse(readFileSync(join(cwd, ".outage-proof/report.json"), "utf8")).map;
+  assert.match(Object.values(sites).join(), /^main\.mjs|\(main\.mjs/);
 }));
 test("prints its version", () => withApp(async run => {
   assert.equal((await run(["--version"])).text.trim(), JSON.parse(readFileSync(here("../package.json"), "utf8")).version);

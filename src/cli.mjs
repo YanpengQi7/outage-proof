@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { brief } from "./brief.mjs";
-import { prestart, startCommand } from "./detect.mjs";
-import { copies, FAULTS, inspect, isLocal } from "./runner.mjs";
+import { depends, prestart, startCommand } from "./detect.mjs";
+import { asBefore, copies, FAULTS, inspect, isLocal } from "./runner.mjs";
 import { opened, places, title, when } from "./words.mjs";
 
 const HELP = `Usage: outage-proof [options] [-- start command]
@@ -116,6 +116,10 @@ try {
       for (const m of map.missing) say(yellow(`note   the app could not reach ${m.service} (${m.code}) before anything was broken. Is it running?`));
       const failing = map.tried.filter(p => !(p.status < 500) && !map.probes.some(q => q.path === p.path));
       if (failing.length) say(yellow(`note   not tested, because they fail without an outage: ${list(failing.map(p => `${p.path} (${p.status ?? p.error})`))}`));
+      const refused = codes => map.tried.filter(p => codes.includes(p.status) && !map.probes.some(q => q.path === p.path)).map(p => p.path);
+      const login = refused([401, 403]), limited = refused([429]);
+      if (login.length) say(yellow(`note   not tested, because they need a login: ${list(login)}. Add one with --header "authorization: Bearer ..." or --header "cookie: ..."`));
+      if (limited.length) say(yellow(`note   the app's rate limit refused some requests (429): ${list(limited)}. Raise it for this test.`));
       for (const service of map.unseen) say(yellow(`note   Prisma connects to ${service} by itself, so that connection cannot be broken.`));
       const other = untested.filter(d => !missing.includes(d));
       if (other.length) say(yellow(`note   not tested: ${other.join(", ")}. Only endpoints that are not in the list above use it.`));
@@ -134,7 +138,7 @@ and then many times. Use a test database, and a body that the endpoint accepts:
 
   ${commandFor(guess?.path ?? "/your-endpoint")}
 
-For another method than GET, use --path 'POST /orders {"item":1}'.`);
+For another method than GET, use --path 'POST /orders {"item":1}'.${depends(cwd, "graphql") ? ` For GraphQL: --path 'POST /graphql {"query":"{ users { id } }"}'.` : ""}`);
       }
       all = total;
     } else {
@@ -160,17 +164,25 @@ For another method than GET, use --path 'POST /orders {"item":1}'.`);
   let lost = [];
   if (before) {
     const id = f => [f.dependency, f.fault, f.kind].join(), now = new Set(report.findings.map(id));
-    lost = before.map.probes.filter(p => p.healthy && !report.map.probes.some(q => q.path === p.path && q.healthy));
+    // With another --path, the endpoints of the last run were not asked.
+    const asked = path => !report.map.chosen || report.map.probes.some(q => q.path === path);
+    // One that now asks for a login never gets to the service, which must not look like a fix.
+    const works = (p, q) => q.path === p.path && asBefore(p, q);
+    lost = before.map.probes.filter(p => p.healthy && asked(p.path) && !report.map.probes.some(q => works(p, q)));
     const ran = f => report.scenarios.some(s => s.dependency === f.dependency && s.fault === f.fault);
     if (before.findings.length) console.log("\nSince the last run:");
-    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) ? yellow("not tested  ") : green("fixed       ")} ${when(f).slice(5)}: ${title(f)}`);
+    for (const f of before.findings) console.log(`  ${now.has(id(f)) ? red("still broken") : lost.length || !ran(f) || !f.paths.every(asked) ? yellow("not tested  ") : green("fixed       ")} ${when(f).slice(5)}: ${title(f)}`);
     // A broken endpoint must not look like a fix.
-    for (const p of lost) console.log(`  ${red("no longer works")} ${p.path}`);
+    for (const p of lost) {
+      const { status, error } = report.map.tried.find(q => q.path === p.path) ?? {}, login = [401, 403].includes(status) ? `. Add the login with --header` : "";
+      console.log(`  ${red("no longer works")} ${p.path}${status || error ? ` (${status ?? error})${login}` : ""}`);
+    }
   }
   if (report.findings.length) {
     writeFileSync(join(out, "fix.md"), report.findings.map(brief).join("\n---\n\n"));
     console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
-  } else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
+  } else if (lost.length) console.log(yellow("\nThis run does not confirm a fix, because not everything that worked before still does."));
+  else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
   process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
 } catch (error) {
   clear(); doing = ""; console.error(red(error.message)); process.exitCode = 2;

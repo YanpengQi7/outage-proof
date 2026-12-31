@@ -15,9 +15,12 @@ const running = new Map();
 process.on("exit", () => {
   for (const [pid, dir] of running) {
     try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+    endPm2(dir);
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* left to the system */ }
   }
 });
+/** pm2 leaves the group of the start command when it goes to the background. It stops the app itself. */
+const endPm2 = dir => { try { process.kill(Number(readFileSync(join(dir, "pm2", "pm2.pid"), "utf8")) || undefined, "SIGTERM"); } catch { /* no pm2 */ } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** One request on its own connection. A probe is "/path" or "POST /path {json}". Never throws. */
@@ -29,7 +32,7 @@ export function request({ port, headers }, path, timeoutMs, keepBody = false) {
     const [, method = "GET", url, body] = /^(?:([A-Z]+) )?(\S+)(?: (.*))?$/s.exec(path);
     const req = http.request({ host: "127.0.0.1", port, method, path: url, agent: false, headers: { accept: "*/*", "user-agent": "outage-proof", ...(body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }), ...headers } }, res => {
       let text = ""; res.setEncoding("utf8").on("data", c => { if (text.length < 200_000) text += c; });
-      res.on("end", () => done({ status: res.statusCode, ...(keepBody && { text }) }));
+      res.on("end", () => done({ status: res.statusCode, ...(keepBody && { text, location: res.headers.location }) }));
       res.on("error", error => done({ error: error.code || error.message }));
     });
     const timer = setTimeout(() => done({ error: "timeout" }), timeoutMs);
@@ -42,7 +45,7 @@ const healthy = r => r.status !== undefined && r.status < 500;
 /** 429 is left out: our own requests can cause it. */
 const level = status => status === 429 ? 0 : Math.floor(status / 100);
 /** Healthy, and no worse than without an outage: a page must not turn into an error or a redirect to the login. */
-const asBefore = (probe, r) => healthy(r) && level(r.status) <= Math.max(level(probe.status), level(probe.later ?? probe.status), 2);
+export const asBefore = (probe, r) => healthy(r) && level(r.status) <= Math.max(level(probe.status), level(probe.later ?? probe.status), 2);
 /** Services that the app could not reach even once, although nothing was broken. */
 const unreachable = events => {
   const reached = new Set(events.filter(e => e.type === "reached").map(e => e.service));
@@ -58,7 +61,9 @@ async function startApp(config) {
   const child = spawn(config.start.replaceAll("{port}", String(config.port)), {
     cwd: config.cwd, shell: true, detached: true, stdio: ["ignore", log, log],
     // Last comes the folder of this Node.js, for a shell that has no other.
-    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.web && { OUTAGE_PROOF_WEB_PORT: String(config.web === "PORT" ? config.port : config.web) }), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
+    env: { ...process.env, PATH: [join(config.cwd, "node_modules", ".bin"), process.env.PATH, dirname(process.execPath)].join(delimiter), PORT: String(config.port),
+      // Copies with one PM2_HOME would all start their app in the first copy's pm2.
+      PM2_HOME: join(dir, "pm2"), ...config.env, OUTAGE_PROOF_DIR: dir, OUTAGE_PROOF_APP_PORT: String(config.port), OUTAGE_PROOF_SLOW_MS: String(config.slowMs), ...(config.web && { OUTAGE_PROOF_WEB_PORT: String(config.web === "PORT" ? config.port : config.web) }), ...(config.routes && { OUTAGE_PROOF_ROUTES: "1" }), ...(config.trace && { OUTAGE_PROOF_TRACE: "1" }),
       NODE_OPTIONS: `${config.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(HOOK)}`.trim() },
   });
   closeSync(log);
@@ -85,19 +90,21 @@ async function startApp(config) {
     signal("SIGTERM");
     for (let i = 0; i < 20 && !app.exited; i++) await sleep(50);
     signal("SIGKILL");
+    endPm2(dir);
     running.delete(child.pid);
-    rmSync(dir, { recursive: true, force: true });
+    // Something of the app can still be writing there.
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* left to the system */ }
   };
   const deadline = Date.now() + config.bootMs;
-  const failed = async what => {
+  const failed = app.fail = async what => {
     const missing = unreachable(app.events()).map(m => `The app could not reach ${m.service} (${m.code}). Is it running?\n`).join(""), log = app.log();
     await app.stop();
-    throw new Error(`${what}\n${missing}${log ? `\nLast output of the app:\n${log}` : "The app printed nothing."}`);
+    throw new Error(`${what} Start command: ${config.start}\n${missing}${log ? `\nLast output of the app:\n${log}` : "The app printed nothing."}`);
   };
   for (;;) {
-    if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port. Start command: ${config.start}`);
+    if (app.exited) await failed(`The app exited (${app.exited.signal ?? `code ${app.exited.code}`}) before it listened on a port.`);
     if (await new Promise(r => { const s = net.connect(config.port, "127.0.0.1", () => { s.destroy(); r(true); }); s.on("error", () => r(false)); })) break;
-    if (Date.now() > deadline) await failed(`The app did not serve HTTP${config.webPort ? ` on port ${config.webPort}` : ""} within ${config.bootMs / 1000} seconds.${config.webPort && app.opened().length ? ` It opened port ${app.opened().join(", ")}.` : ""} Start command: ${config.start}`);
+    if (Date.now() > deadline) await failed(`The app did not serve HTTP${config.webPort ? ` on port ${config.webPort}` : ""} within ${config.bootMs / 1000} seconds.${config.webPort && app.opened().length ? ` It opened port ${app.opened().join(", ")}.` : ""}`);
     await sleep(100);
   }
   await sleep(300);
@@ -149,6 +156,7 @@ export async function discover(config, delayMs = 0) {
   const own = key => isLocal(key) && app.opened().includes(Number(key.slice(key.lastIndexOf(":") + 1)));
   const connections = () => app.events().filter(e => e.key && !own(e.key)), keys = events => [...new Set(events.map(e => e.key))];
   let readyAfter, background, startup;
+  const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
   // An app can open several web servers. The first one was taken for the app, but one that asks for PORT is a better choice.
   const unsure = config.web === undefined, mainPort = () => app.events().find(e => e.type === "listen")?.own;
   const web = () => mainPort() === config.port ? "PORT" : mainPort();
@@ -164,13 +172,15 @@ export async function discover(config, delayMs = 0) {
     if (unsure && mainPort() && app.opened(true).length > 1) config = { ...config, web: web() };
     background = new Set(keys(connections().filter(e => e.t >= idleFrom)));
     startup = connections();
-    const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
     const same = (r, path) => `${r.status} ${r.text?.replaceAll(path, "")}`;
-    let tried = [], paths = config.probes, guesses = new Set(), extra = new Set(), routes = [], registered = [], unknown;
+    let tried = [], early = [], paths = config.probes, guesses = new Set(), extra = new Set(), routes = [], registered = [], unknown;
     if (!paths) {
-      const home = await request(config, "/", 5000, true);
+      const asked = Date.now(), home = await request(config, "/", 5000, true);
+      await sleep(100);
+      // Some apps connect only once, at the first request.
+      early = usedSince(asked);
       registered = app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []);
-      paths = [...new Set([...also, "/", ...candidates(registered, links(home.text ?? "")).slice(0, MOST)])];
+      paths = [...new Set([...also, "/", ...candidates(registered, links(home.text ?? ""), home.location ?? []).slice(0, MOST)])];
       routes = candidates(registered, scanSource(config.cwd));
       guesses = new Set(routes.filter(p => !paths.includes(p)).slice(0, 300));
       // Some apps answer every unknown path with the same page.
@@ -181,12 +191,12 @@ export async function discover(config, delayMs = 0) {
     const tryAll = async list => { for (const path of list) {
       if (guesses.has(path) && tried.filter(p => !p.missing).length >= MOST) break;
       const from = Date.now();
-      const { text, ...first } = await request(config, path, config.probes ? config.budgetMs : 5000, !config.probes);
+      const { text, location, ...first } = await request(config, path, config.probes ? config.budgetMs : 5000, !config.probes);
       const known = used => used.every(d => unknown.dependencies.includes(d));
       const missing = used => guesses.has(path) && healthy(first) && (same({ ...first, text }, path) === unknown.answer ? known(used) : [404, 405].includes(first.status) && !used.length);
       // There can be hundreds of wrong guesses, so do not wait after each.
       if (!missing(usedSince(from))) await sleep(config.probes ? 200 : 100);
-      const dependencies = usedSince(from);
+      const dependencies = [...new Set([...path === "/" ? early : [], ...usedSince(from)])];
       tried.push({ ...first, healthy: healthy(first), dependencies, ...((missing(dependencies) || (extra.has(path) && healthy(first) && known(dependencies))) && { missing: true }) });
     } };
     await tryAll([...paths, ...guesses]);
@@ -213,7 +223,31 @@ export async function discover(config, delayMs = 0) {
   } finally { await app.stop(); }
   return discover(config, readyAfter);
 
+  /**
+   * These endpoints used a service only once. Either they keep the answer or the connection, or it was the app itself,
+   * e.g. a queue worker that asks for jobs every few seconds. Such an app also uses the service while nobody asks it anything.
+   */
+  async function settle(doubts) {
+    const from = Date.now(), alone = () => keys(connections().filter(e => e.t >= from));
+    while (!app.exited && Date.now() - from < config.idleMs && !doubts.every(d => alone().includes(d.key))) await sleep(200);
+    const left = doubts.filter(d => alone().includes(d.key));
+    const worker = async (_, index) => {
+      for (let doubt = left.shift(); doubt; doubt = left.shift()) {
+        const { probe, key } = doubt, own = { ...config, port: config.port + 1 + index }, copy = await startApp(own);
+        try {
+          await sleep(delayMs + 1000);
+          const first = Date.now();
+          await request(own, probe.path, config.budgetMs);
+          await sleep(100);
+          if (!copy.events().some(e => e.key === key && e.t >= first)) probe.dependencies = probe.dependencies.filter(d => d !== key);
+        } finally { await copy.stop(); }
+      }
+    };
+    await Promise.all(Array.from({ length: config.parallel }, worker));
+  }
+
   async function finish(probes, tried, registered) {
+    if (app.exited && !probes.some(p => p.healthy)) await app.fail(`The app opened a port and then exited (${app.exited.signal ?? `code ${app.exited.code}`}).`);
     for (const e of connections()) if (e.at) (sites[e.key] ??= new Set()).add(e.at);
     // The app also uses these on its own, so traffic cannot be tied to a request.
     // Instead, hang each one in a fresh copy and see which probes stop working.
@@ -231,7 +265,19 @@ export async function discover(config, delayMs = 0) {
     };
     await Promise.all(Array.from({ length: config.parallel }, worker));
     // Some answers change by themselves, so ask again before an outage gets the blame.
-    for (const p of probes) if (p.healthy) p.later = (await request(config, p.path, config.budgetMs)).status;
+    const doubts = [];
+    for (const probe of probes) if (probe.healthy) {
+      const from = Date.now();
+      probe.later = (await request(config, probe.path, config.budgetMs)).status;
+      const others = probe.dependencies.filter(key => !background.has(key));
+      if (others.length) await sleep(100);
+      const used = usedSince(from);
+      for (const key of others) if (!used.includes(key)) doubts.push({ probe, key });
+    }
+    if (doubts.length) {
+      await settle(doubts);
+      if (!config.probes) probes = probes.filter(p => also.includes(p.path) || choose([p]).length);
+    }
     // Without an endpoint that uses a service, name requests that the user can choose to send.
     let writes = [];
     if (!probes.some(p => p.healthy && p.dependencies.length)) {
@@ -350,7 +396,7 @@ function summarize(results) {
 }
 
 export async function inspect(input, report = () => {}) {
-  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, outageMs: 3000, recoverMs: 30_000, settleMs: 3000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
+  const config = { load: 30, budgetMs: 15_000, bootMs: 60_000, readyMs: 15_000, outageMs: 3000, recoverMs: 30_000, settleMs: 3000, idleMs: 11_000, stopMs: 30_000, slowMs: 5000, faults: FAULTS, confirm: true, parallel: 1, ...input };
   config.port ??= await freePorts(config.parallel + 1);
   // A server that reads PORT must open the chosen port too.
   if (config.webPort) Object.assign(config, { web: config.webPort, env: { PORT: String(config.webPort), ...config.env } });

@@ -106,3 +106,25 @@ test("sends someone in the root of a monorepo to one app", () => {
     assert.equal(start({ workspaces: ["packages/*"], scripts: { start: "node api" } })(), "node api");
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
+test("records the routes of an Express app inside another, and paths given as a list", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "outage-proof-routes-"));
+  try {
+    mkdirSync(join(cwd, "node_modules/express"), { recursive: true });
+    // The parts of Express 5 that matter here: the router is a getter, and an app inside another is wrapped in a function.
+    writeFileSync(join(cwd, "node_modules/express/index.js"), `function Router() { const r = () => {}; return Object.setPrototypeOf(r, Router.prototype); }
+Router.prototype = Object.assign(Object.create(Function.prototype), { use() {}, route() { return { get() {} }; } });
+const application = { set() {}, handle() {}, get(path) { this.router.route(path); }, use(path, f) { this.router.use(path, f.handle ? function mounted_app() {} : f); } };
+module.exports = () => { const app = Object.assign(() => {}, application); let router; Object.defineProperty(app, "router", { get: () => router ??= new Router() }); return app; };
+Object.assign(module.exports, { Router, application });`);
+    const routes = JSON.stringify(fileURLToPath(new URL("../src/routes.cjs", import.meta.url)));
+    writeFileSync(join(cwd, "app.cjs"), `const read = require(${routes})(); const express = require("express"), app = express(), inner = express(); inner.get(["/jobs", "/tasks"]); app.use("/ui", inner); app.get("/own"); console.log(JSON.stringify(read().sort()));`);
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath, [join(cwd, "app.cjs")], { encoding: "utf8" })), ["/own", "/ui/jobs", "/ui/tasks"]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+test("names the script to use when there is no start script", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "outage-proof-start-"));
+  try {
+    writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "tsx src/index.ts" } }));
+    assert.throws(() => startCommand(cwd), /npx outage-proof -- npm run dev$/);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});

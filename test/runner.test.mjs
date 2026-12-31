@@ -228,6 +228,16 @@ test("breaks the connections that Prisma opens from its native library", async (
   // TLS can depend on the name of the server, so such a connection stays as it is, and the run says so.
   assert.deepEqual([tls.report.map.unseen, tls.report.map.probes.map(p => p.status), tls.report.scenarios], [[tls.key], [200, 200], []]);
 });
+test("does not take the app's own traffic for that of an endpoint, and keeps a service that only the first request uses", async () => {
+  // Like a queue worker or the heartbeat of a database client.
+  const { key, report } = await check(26580, true, undefined, { start: "exec node worker.mjs", faults: ["hang"], budgetMs: 3000 });
+  assert.deepEqual(report.map.background, []);
+  assert.deepEqual(report.map.probes.map(p => [p.path, p.dependencies]), [["/", [key]], ["/slow", []]]);
+  assert.deepEqual(report.findings.map(f => [f.kind, f.first, f.paths]), [["long_wait", true, ["/"]]]);
+});
+test("shows what an app printed that opened its port and then ended", async () => {
+  await assert.rejects(check(26590, true, undefined, { start: `exec node -e 'http.createServer().listen(process.env.PORT, () => setTimeout(() => { console.log("run the build first"); process.exit(1); }, 900))'` }), /opened a port and then exited \(code 1\)[^]*run the build first/);
+});
 test("leaves a core free", () => { assert.deepEqual([1, 2, 4, 16].map(copies), [1, 1, 3, 4]); });
 test("reports nothing for the repaired app", async () => {
   const { report } = await check(26130, true, ["/price", "/boom", "/late", "/forgotten", "/pooled", "/once", "/giveup", "/retry", "/session", "/static"], { env: { SUBSCRIBE: "1" } });
