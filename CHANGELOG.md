@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 (2026-12-30)
+## 0.4.1 (2026-12-31)
 
 - Keep what was found when a run stops halfway, for example because the app no longer starts. The outages that were done stay in the terminal and in `fix.md`. Until now only the error was left, and `fix.md` was not written.
 
