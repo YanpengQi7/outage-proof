@@ -5,7 +5,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { candidates, choose, freePorts, links, scanSource } from "./detect.mjs";
+import { candidates, choose, freePorts, links, scanComparisons, scanSource } from "./detect.mjs";
 
 const HOOK = fileURLToPath(new URL("./hook.cjs", import.meta.url));
 export const FAULTS = ["down", "hang", "stop"];
@@ -166,17 +166,19 @@ export async function discover(config, delayMs = 0) {
     startup = connections();
     const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
     const same = (r, path) => `${r.status} ${r.text?.replaceAll(path, "")}`;
-    let tried = [], paths = config.probes, guesses = new Set(), unknown;
+    let tried = [], paths = config.probes, guesses = new Set(), routes = [], unknown;
     if (!paths) {
       const home = await request(config, "/", 5000, true);
-      paths = [...new Set([...also, "/", ...candidates(app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []), links(home.text ?? "")).slice(0, MOST)])];
-      guesses = new Set(candidates(scanSource(config.cwd)).filter(p => !paths.includes(p)).slice(0, 300));
+      const registered = app.events().filter(e => e.type === "listen").flatMap(e => e.routes ?? []);
+      paths = [...new Set([...also, "/", ...candidates(registered, links(home.text ?? "")).slice(0, MOST)])];
+      routes = candidates(registered, scanSource(config.cwd));
+      guesses = new Set(routes.filter(p => !paths.includes(p)).slice(0, 300));
       // Some apps answer every unknown path with the same page.
       const path = "/outage-proof/no-such-page", from = Date.now(), answer = await request(config, path, 5000, true);
       await sleep(100);
       unknown = { answer: same(answer, path), dependencies: usedSince(from) };
     }
-    for (const path of [...paths, ...guesses]) {
+    const tryAll = async list => { for (const path of list) {
       if (guesses.has(path) && tried.filter(p => !p.missing).length >= MOST) break;
       const from = Date.now();
       const { text, ...first } = await request(config, path, config.probes ? config.budgetMs : 5000, !config.probes);
@@ -185,6 +187,13 @@ export async function discover(config, delayMs = 0) {
       if (!missing(usedSince(from))) await sleep(config.probes ? 200 : 100);
       const dependencies = usedSince(from);
       tried.push({ ...first, healthy: healthy(first), dependencies, ...(missing(dependencies) && { missing: true }) });
+    } };
+    await tryAll([...paths, ...guesses]);
+    // Without a framework there are no routes to find, only comparisons. They are left alone in an app that has routes.
+    if (!config.probes && !tried.some(p => p.path !== "/" && !p.missing && routes.includes(p.path))) {
+      const compared = candidates(scanComparisons(config.cwd)).filter(path => !tried.some(p => p.path === path)).slice(0, 300);
+      for (const path of compared) guesses.add(path);
+      await tryAll(compared);
     }
     let probes = tried;
     if (!config.probes) {

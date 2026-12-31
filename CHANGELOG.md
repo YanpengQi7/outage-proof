@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Test an app that finds its port with `detect-port`, or takes a random one. Since 0.4.0 the run ended with "The app did not serve HTTP within 60 seconds".
+- Find the endpoints of a server without a framework, which are only comparisons such as `req.url === "/orders"`. A first run on such an app ended with "0 endpoints". Paths that are compared together with another method than `GET` are left out, and nothing changes for apps whose routes were found before.
+- When nothing could be tested, say "Nothing was tested" and why, and end with a command to paste. It said "there is nothing to break" about an app when the endpoints that it had found did not use a service. The exit code is still 2, and the action still fails.
 - Do not list the app's own second server as a service when the app asks that server for its port.
 
 ## 0.4.1 (2026-12-31)

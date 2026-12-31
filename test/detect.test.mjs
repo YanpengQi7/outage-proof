@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidates, scanSource, startCommand } from "../src/detect.mjs";
+import { candidates, scanComparisons, scanSource, startCommand } from "../src/detect.mjs";
 
 /** Paths found in an app made of these files. */
-function scan(files) {
+function scan(files, find = scanSource) {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-scan-"));
   try {
     for (const [name, source] of Object.entries(files)) { mkdirSync(dirname(join(cwd, name)), { recursive: true }); writeFileSync(join(cwd, name), source); }
-    return candidates(scanSource(cwd)).sort();
+    return candidates(find(cwd)).sort();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
@@ -32,6 +32,24 @@ test("finds routes behind a prefix that the router is given", () => {
 });
 test("does not put a prefix in front of a path that looks destructive", () => {
   assert.deepEqual(scan({ "a.js": 'r.get("/logout", x)', "b.js": 'app.use("/reset", r); r.get("/ok", x)' }), ["/ok"]);
+});
+test("finds the paths that a server without a framework compares with the request", () => {
+  const found = source => scan({ "server.js": source }, scanComparisons);
+  for (const [source, ...paths] of [
+    ['if (req.url === "/a") a(); else if (req.url == \'/b\') b(); if ("/c" === req.url) c(); if (req.url !== "/d") return;', "/a", "/b", "/c", "/d"],
+    ['const { pathname } = new URL(req.url, "http://x"); if (pathname === "/a" && req.method === "GET") a(); if (new URL(req.url, "http://x").pathname === "/b") b();', "/a", "/b"],
+    ['if (req.url?.split("?")[0] === "/a") a(); const path = req.url.split("?")[0]; if (path === "/b") b();', "/a", "/b"],
+    ['if (req.url.startsWith("/users/")) user(); if (url.pathname.startsWith("/items")) items();', "/items", "/users/1"],
+    ['switch (req.url) { case "/a": case "/b": return b(); }', "/a", "/b"],
+    ['switch (`${req.method} ${url.pathname}`) { case "GET /a": return a(); case "POST /b": return b(); }', "/a"],
+    ['const handlers = { "/a": a, "GET /b": b, "POST /c": c, "/d"(req, res) {} }; handlers[req.url]?.(req, res);', "/a", "/b", "/d"],
+  ]) assert.deepEqual(found(source), paths, source);
+  // Another method than GET, a path that looks destructive, and strings that are no paths of a request.
+  for (const source of [
+    'if (req.method === "POST" && req.url === "/pay") pay(); if (req.url === "/pay" &&\n  req.method === "DELETE") pay();', 'if (req.url === "/logout") out();',
+    'import a from "/opt/a.js"; const path = "/tmp/x"; fs.readFile("/etc/hosts"); if (filePath === "/index.html") b(); fetch(`${url}/orders`);',
+    'if (url === "https://example.com/a") b(); const url = "/a"; const files = { "/a": 1 }; switch (kind) { case "/a": b(); }',
+  ]) assert.deepEqual(found(source), [], source);
 });
 test("records the full paths that Fastify gives to its router", () => {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-routes-"));
