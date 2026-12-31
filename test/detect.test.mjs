@@ -68,6 +68,13 @@ test("finds compared paths in regular expressions, lists and names", () => {
     'const FILES = ["/etc/hosts"], A = "/tmp/a"; if (FILES.includes(file) || /^\\/tmp/.test(name) || file === A) b(); if (/\\.css$/.test(req.url)) c();',
   ]) assert.deepEqual(found(source), [], source);
 });
+test("takes a compared path that looks like an action only if it is compared as text or for GET", () => {
+  const found = (source, hasRoutes) => scan({ "server.js": source }, cwd => scanComparisons(cwd, hasRoutes));
+  const source = `if (req.path === "/send-mails") a(); if (/^\\/orders\\/(\\d+)\\/(cancel|items)$/.test(req.path)) b(); if (["/pay", "/payments"].includes(req.path)) c();
+    if (req.method === "GET" && ["/verify"].includes(req.path)) d(); if (req.method !== "GET" && ["/seed"].includes(req.path)) e();`;
+  assert.deepEqual(found(source, false), ["/orders/1/items", "/payments", "/send-mails", "/verify"]);
+  assert.deepEqual(found(source, true), ["/orders/1/items", "/payments", "/verify"]);
+});
 test("makes a path only from a regular expression that it understands", () => {
   for (const [pattern, ...paths] of [
     [/^\/a(?:\/(\d+))?\/?$/, "/a"], [/^\/v[12]\/(a|b)\.json$/, "/v1/a.json", "/v1/b.json"], [/^\/files\/(.*)$/, "/files/1"], [/^\/[a-z]{2,3}\/x+$/, "/aa/x"],
@@ -86,6 +93,14 @@ test("finds requests with another method, to suggest them", () => {
   const nested = { "a.js": 'if (req.method !== "POST") { return no(); } if (req.url === "/orders") { a(); }' };
   assert.deepEqual(writes(nested), { sure: [], unsure: ["POST /orders"] });
   assert.deepEqual(writes(nested, ['POST /orders {"item":1}']).unsure, []);
+});
+test("reads a file with a very long word or gap without a delay", () => {
+  scan({ "a.js": `const image = "${"abcdef0123".repeat(29_000)}"; app.post("/orders", x);`, "b.js": " ".repeat(290_000) }, cwd => {
+    const began = Date.now();
+    assert.deepEqual(scanWrites(cwd).sure, ["POST /orders"]);
+    assert.ok(Date.now() - began < 5000);
+    return [];
+  });
 });
 test("records the full paths that Fastify gives to its router", () => {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-routes-"));

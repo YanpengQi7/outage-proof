@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 const SKIP_DIR = /^(node_modules|\..*|test|tests|__tests__|spec|dist|build|coverage|public|static|docs|examples?|migrations)$/;
 const UNSAFE = /log-?out|sign-?out|delete|remove|destroy|reset|clear|flush|purge|shutdown|restart|unsubscribe|revoke/i;
+/** Names of actions, such as /send-mails or /orders/1/cancel. A GET route may have one, but a comparison does not say that GET is meant. */
+const ACTION = /(?<![a-z])(?:re-?send|send|cancel|(?:de)?activate|enable|disable|pay|charge|refund|approve|reject|accept|confirm|verify|(?:un)?publish|trigger|execute|run|cron|migrate|seed|sync|import|create|update|add|save|drop|truncate|archive|invite|ban|block)(?![a-z])/;
 
 export function startCommand(cwd) {
   const file = join(cwd, "package.json");
@@ -119,7 +121,7 @@ const around = (source, index) => source.slice(Math.max(0, index - 300), index).
 
 /**
  * Paths that the source compares with the one of the request: as text, or through a regular expression, a list
- * or a name from the same file. Calls add(path, code) with the code around it, which can name a method.
+ * or a name from the same file. Calls add(path, code, literal) with the code around it, which can name a method.
  */
 function eachComparison(source, add) {
   const matches = pattern => source.matchAll(new RegExp(pattern, "g"));
@@ -133,7 +135,7 @@ function eachComparison(source, add) {
   };
   const list = (text, code) => { for (const m of text.matchAll(new RegExp(String.raw`[\[,]\s*${PATH}`, "g"))) add(m[1], code); };
   // startsWith("/users/") needs something behind it.
-  const direct = pattern => { for (const m of matches(pattern)) add(m[0].includes("startsWith") ? m[1].replace(/(.)\/$/, "$1/1") : m[1], around(source, m.index)); };
+  const direct = pattern => { for (const m of matches(pattern)) add(m[0].includes("startsWith") ? m[1].replace(/(.)\/$/, "$1/1") : m[1], around(source, m.index), true); };
   direct(String.raw`${REQUEST_PATH}\s*[!=]==?\s*${PATH}`);
   direct(String.raw`${PATH}\s*[!=]==?\s*(?:\w+\.)*${REQUEST_PATH}`);
   direct(String.raw`${REQUEST_PATH}\??\.startsWith\(\s*${PATH}`);
@@ -158,10 +160,15 @@ function eachComparison(source, add) {
   }
 }
 
-/** Paths that a server without a framework compares with the one of the request, unless it does so for another method than GET. */
-export function scanComparisons(cwd) {
+/**
+ * Paths that a server without a framework compares with the one of the request, unless it does so for another method than GET.
+ * One that looks like an action must be compared as text, or for GET. In an app that has routes, only the latter counts.
+ */
+export function scanComparisons(cwd, hasRoutes = false) {
   const paths = new Set();
-  eachFile(cwd, source => eachComparison(source, (path, code) => { if (!OTHER_METHOD.test(code)) paths.add(path); }));
+  eachFile(cwd, source => eachComparison(source, (path, code, literal) => {
+    if (!OTHER_METHOD.test(code) && ((literal && !hasRoutes) || !ACTION.test(path) || /(?<!!==?\s*)["'`]GET\b/.test(code))) paths.add(path);
+  }));
   return [...paths];
 }
 
@@ -180,12 +187,12 @@ export function scanWrites(cwd) {
   eachFile(cwd, (source, route) => files.push([source, route]));
   // The prefix of a router, by the name of its variable.
   for (const [source] of files) {
-    for (const m of source.matchAll(/(\w+)\s*=\s*new \w+\(\s*\{[^{}]*\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g)) mounts.set(m[1], m[2]);
+    for (const m of source.matchAll(/\b(\w+)\s*=\s*new \w+\(\s*\{[^{}]*\bprefix:\s*["'`](\/[^"'`\s$]+)["'`]/g)) mounts.set(m[1], m[2]);
     for (const m of source.matchAll(/\.(?:use|route)\(\s*["'`](\/[^"'`\s$]+)["'`]\s*,\s*(\w+)\s*\)/g)) mounts.set(m[2], m[1]);
   }
   for (const [source, route] of files) {
     // Clients have the same methods, but are asked for the answer.
-    for (const m of source.matchAll(/(?<!\b(?:await|return)\s+)\b(?!(?:axios|http|client|ky|got)\.)(\w+)\.(post|put|patch)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) writes.add(`${m[2].toUpperCase()} ${`${mounts.get(m[1]) ?? ""}${m[3]}`.replace(/(.)\/$/, "$1")}`);
+    for (const m of source.matchAll(/\b(?=\w)(?<!\b(?:await|return)\s+)(?!(?:axios|http|client|ky|got)\.)(\w+)\.(post|put|patch)\(\s*["'`](\/[^"'`\s$]*)["'`]/g)) writes.add(`${m[2].toUpperCase()} ${`${mounts.get(m[1]) ?? ""}${m[3]}`.replace(/(.)\/$/, "$1")}`);
     const other = /\bmethod\s*[!=]==?\s*["'`](POST|PUT|PATCH)\b/.exec(source)?.[1], next = nextRoute(route);
     if (other && next?.startsWith("/api/")) unsure.add(`${other} ${next}`);
     eachComparison(source, (path, code) => { const method = /\bmethods?\s*(?:===?|:)\s*\[?\s*["'`](POST|PUT|PATCH)\b/.exec(code)?.[1]; if (method) writes.add(`${method} ${path}`); else if (other) unsure.add(`${other} ${path}`); });

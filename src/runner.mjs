@@ -202,9 +202,10 @@ export async function discover(config, delayMs = 0) {
     await tryAll([...paths, ...guesses]);
     // Paths that are only compared. Many of them belong to a middleware if the app has routes, and then only those that use a service count.
     if (!config.probes) {
-      const compared = candidates(scanComparisons(config.cwd)).filter(path => !tried.some(p => p.path === path)).slice(0, 300);
+      const hasRoutes = tried.some(p => p.path !== "/" && !p.missing && routes.includes(p.path));
+      const compared = candidates(scanComparisons(config.cwd, hasRoutes)).filter(path => !tried.some(p => p.path === path)).slice(0, 300);
       for (const path of compared) guesses.add(path);
-      if (tried.some(p => p.path !== "/" && !p.missing && routes.includes(p.path))) extra = new Set(compared);
+      if (hasRoutes) extra = new Set(compared);
       await tryAll(compared);
     }
     let probes = tried;
