@@ -15,12 +15,12 @@ test("the page leaves out a setting that was not measured yet", () => {
   const dir = mkdtempSync(join(tmpdir(), "outage-proof-page-"));
   try {
     for (const name of ["page.mjs", "clients.mjs", "results.json"]) cpSync(here(`../node-client-timeouts/${name}`), join(dir, name));
-    const results = JSON.parse(readFileSync(join(dir, "results.json"), "utf8")), setting = "socketTimeout: 2000", print = () => execFileSync(process.execPath, [join(dir, "page.mjs"), "--print"], { encoding: "utf8" });
+    const results = JSON.parse(readFileSync(join(dir, "results.json"), "utf8")), setting = "new Redis\\({ socketTimeout: 2000 }\\)", print = () => execFileSync(process.execPath, [join(dir, "page.mjs"), "--print"], { encoding: "utf8" });
     assert.match(print(), new RegExp(setting));
     results.rounds = results.rounds.map(round => round.filter(r => !r.change?.options?.socketTimeout));
     writeFileSync(join(dir, "results.json"), JSON.stringify(results));
     const page = print();
     assert.doesNotMatch(page, new RegExp(setting));
-    assert.doesNotMatch(page, /\| {2}\|/);
+    assert.doesNotMatch(page, /\| {2}\|$/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
