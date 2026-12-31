@@ -208,10 +208,13 @@ const app = spawn(process.execPath, ["main.mjs"], { detached: true, stdio: "igno
   process.kill(pid, "SIGKILL");
   assert.fail("The app is still running.");
 }));
-test("says when the app was not seen at all", () => withApp(async (run, cwd) => {
+test("says when no endpoint uses a service that the app connects to, and when the app was not seen at all", () => withApp(async (run, cwd) => {
   writeFileSync(join(cwd, "main.mjs"), `import http from "node:http";
-await fetch(process.env.UPSTREAM);
+setInterval(() => fetch(process.env.UPSTREAM).catch(() => {}), 500); await fetch(process.env.UPSTREAM);
 http.createServer((_, res) => res.end("ok")).listen(process.env.PORT);`);
+  const alone = await run(["--faults", "down"]);
+  assert.match(alone.text, /No problems found\.\nBut none of these endpoints uses 127\.0\.0\.1:\d+, so/);
+  assert.equal(alone.code, 0, alone.text);
   writeFileSync(join(cwd, "start.sh"), "NODE_OPTIONS= exec node main.mjs\n");
   const unseen = await run(["--fresh", "--faults", "down", "--", "sh start.sh"]);
   assert.match(unseen.text, /Nothing was tested[^]*started without outage-proof/);

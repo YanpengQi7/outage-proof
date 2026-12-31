@@ -183,6 +183,8 @@ export async function discover(config, delayMs = 0) {
   const own = key => isLocal(key) && app.opened().includes(Number(key.slice(key.lastIndexOf(":") + 1)));
   const connections = () => app.events().filter(e => e.key && !own(e.key)), keys = events => [...new Set(events.map(e => e.key))];
   let readyAfter, background, startup;
+  /** Services that seemed to belong to an endpoint, but that the app uses by itself. */
+  const itself = new Set();
   const usedSince = from => [...new Set(connections().filter(e => e.t >= from && !background.has(e.key)).map(e => e.key))];
   // An app can open several web servers. The first one was taken for the app, but one that asks for PORT is a better choice.
   const unsure = config.web === undefined, mainPort = () => app.events().find(e => e.type === "listen")?.own;
@@ -224,7 +226,9 @@ export async function discover(config, delayMs = 0) {
       // There can be hundreds of wrong guesses, so do not wait after each.
       if (!missing(usedSince(from))) await sleep(config.probes ? 200 : 100);
       const dependencies = [...new Set([...path === "/" ? early : [], ...usedSince(from)])];
-      tried.push({ ...first, healthy: healthy(first), dependencies, ...((missing(dependencies) || (extra.has(path) && healthy(first) && known(dependencies))) && { missing: true }) });
+      // The app may have used these by itself. That is found out later, but only for the endpoints that are chosen.
+      const maybe = keys(connections().filter(e => e.t >= from && background.has(e.key)));
+      tried.push({ ...first, healthy: healthy(first), dependencies, maybe, at: from - started, ...((missing(dependencies) || (extra.has(path) && healthy(first) && known(dependencies))) && { missing: true }) });
     } };
     await tryAll([...paths, ...guesses]);
     // Paths that are only compared. Many of them belong to a middleware if the app has routes, and then only those that use a service count.
@@ -258,16 +262,20 @@ export async function discover(config, delayMs = 0) {
   async function settle(doubts) {
     const from = Date.now(), alone = () => keys(connections().filter(e => e.t >= from));
     while (!app.exited && Date.now() - from < config.idleMs && !doubts.every(d => alone().includes(d.key))) await sleep(200);
-    const left = doubts.filter(d => alone().includes(d.key));
+    // Others can be a job that the app does once after its start, such as a check for updates. It happens again in a copy.
+    const often = alone(), left = doubts.filter(d => often.includes(d.key) || d.probe.at < config.idleMs);
     const worker = async (_, index) => {
       for (let doubt = left.shift(); doubt; doubt = left.shift()) {
-        const { probe, key } = doubt, own = { ...config, port: config.port + 1 + index }, copy = await startApp(own);
+        const { probe, key } = doubt, own = { ...config, port: config.port + 1 + index }, copy = await startApp(own), born = Date.now();
+        const usedAfter = t => copy.events().some(e => e.key === key && e.t >= t);
         try {
           await sleep(delayMs + 1000);
           const first = Date.now();
           await request(own, probe.path, config.budgetMs);
           await sleep(100);
-          if (!copy.events().some(e => e.key === key && e.t >= first)) probe.dependencies = probe.dependencies.filter(d => d !== key);
+          if (usedAfter(first)) continue;
+          if (!often.includes(key)) while (Date.now() < born + probe.at + 2000 && !usedAfter(first + 1000)) await sleep(100);
+          if (often.includes(key) || usedAfter(first + 1000)) { probe.dependencies = probe.dependencies.filter(d => d !== key); itself.add(key); }
         } finally { await copy.stop(); }
       }
     };
@@ -282,12 +290,14 @@ export async function discover(config, delayMs = 0) {
     const pairs = [...background].flatMap(key => probes.filter(p => p.healthy).map(probe => ({ key, probe })));
     const worker = async (_, index) => {
       for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
-        const own = { ...config, port: config.port + 1 + index }, copy = await startApp(own);
+        const { key, probe, first } = pair, own = { ...config, port: config.port + 1 + index }, copy = await startApp(own);
         try {
           // A copy that is still starting fails for any reason, so the probe must work first.
-          await warmUp(own, copy, [pair.probe.path], pair.key);
-          copy.control({ [pair.key]: "hang" }); await sleep(150);
-          if (!healthy(await request(own, pair.probe.path, 6000))) pair.probe.dependencies.push(pair.key);
+          if (first) await sleep(delayMs + 1000); else await warmUp(own, copy, [probe.path], key);
+          copy.control({ [key]: "hang" }); await sleep(150);
+          if (!healthy(await request(own, probe.path, 6000))) probe.dependencies.push(key);
+          // It may have kept its first answer. If the service was used at that time, see what happens without one.
+          else if (!first && probe.maybe.includes(key)) pairs.push({ key, probe, first: true });
         } finally { await copy.stop(); }
       }
     };
@@ -314,7 +324,7 @@ export async function discover(config, delayMs = 0) {
     }
     // Only an app that stops by itself while all is well can be tested for getting stuck.
     const stopMs = config.faults?.includes("stop") ? await app.shutdown(config.stopMs) : undefined;
-    return { probes, chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), hooked: app.events().some(e => e.type === "opened"), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), unseen: [...new Set(app.events().filter(e => e.type === "unseen").map(e => e.service))], background: [...background], startup: keys(startup), seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
+    return { probes: probes.map(({ maybe, at, ...probe }) => probe), chosen: !!config.probes, ...(writes.length && { writes }), web: config.web ?? web(), hooked: app.events().some(e => e.type === "opened"), otherWeb: app.opened(true).filter(port => port !== mainPort()), tried: tried.map(({ path, status, error }) => ({ path, status, error })), stopMs, readyMs: delayMs + 1000, missing: unreachable(app.events()), secure: app.events().some(e => e.type === "listen" && e.secure), unseen: [...new Set(app.events().filter(e => e.type === "unseen").map(e => e.service))], background: [...background], startup: [...new Set([...keys(startup), ...itself])], seen: keys(connections()), sites: Object.fromEntries(Object.entries(sites).map(([k, v]) => [k, [...v]])) };
   }
 }
 
@@ -339,17 +349,20 @@ async function runShutdown(config, map, dependency) {
  * Break one dependency in a fresh copy of the app, then restore it.
  * With `first`, no request has used the dependency yet. Otherwise the app holds open connections to it, as in a real restart.
  */
-export async function runScenario(config, map, dependency, fault, first = false) {
+export async function runScenario(config, map, dependency, fault, first = false, alone = false) {
   if (fault === "stop") return runShutdown(config, map, dependency);
   const usable = map.probes.filter(p => p.healthy), dependent = usable.filter(p => p.dependencies.includes(dependency));
   // For a background dependency, the map says which probes work without it once the app is warm. Their first request can still need it.
-  const independent = first && map.background.includes(dependency) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
+  const independent = alone || (first && map.background.includes(dependency)) ? [] : usable.filter(p => !p.dependencies.includes(dependency));
   const app = await startApp(config);
   try {
     if (first) {
       // Requests that use the dependency would open connections, so give the app the time it needed before.
       await sleep(map.readyMs);
+      const asked = Date.now();
       await mustBeReady(config, app, independent.map(p => p.path), dependency);
+      // Some apps connect at their very first request, whichever it is. Then leave these out.
+      if (app.events().some(e => e.key === dependency && e.t >= asked)) { await app.stop(); return await runScenario(config, map, dependency, fault, first, true); }
     } else if (!await warmUp(config, app, usable.map(p => p.path), dependency)) return { dependency, fault, findings: [], untested: true };
     const servers = app.servers().filter(alive), brokenAt = Date.now();
     app.control({ [dependency]: fault });

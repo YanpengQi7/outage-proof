@@ -183,7 +183,13 @@ For another method than GET, use --path 'POST /orders {"item":1}'.${depends(cwd,
     writeFileSync(join(out, "fix.md"), report.findings.map(brief).join("\n---\n\n"));
     console.log(`\nGive this to your coding agent: "Fix the problems in .outage-proof/fix.md"\nThen run outage-proof again to check the fix.`);
   } else if (lost.length) console.log(yellow("\nThis run does not confirm a fix, because not everything that worked before still does."));
-  else if (report.scenarios.length) { writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found.")); if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while.")); }
+  else if (report.scenarios.length) {
+    writeFileSync(join(out, "fix.md"), "No problems found.\n"); console.log(green("\nNo problems found."));
+    // Port 443 is mostly a check for updates or the like.
+    const idle = report.map.startup.filter(d => !d.endsWith(":443") && !report.map.probes.some(p => p.healthy && p.dependencies.includes(d)) && report.scenarios.some(s => s.dependency === d));
+    if (idle.length) console.log(yellow(`But none of these endpoints uses ${list(idle)}, so no request was sent that needs it. Use --path for one that does.`));
+    if (!config.outageMs) console.log(dim("Each outage lasted a few seconds. Try --outage 30 for clients that give up after a while."));
+  }
   process.exitCode = serious.length || lost.length ? 1 : report.scenarios.length ? 0 : 2;
 } catch (error) {
   clear(); doing = ""; console.error(red(error.message)); process.exitCode = 2;

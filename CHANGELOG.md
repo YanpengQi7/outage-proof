@@ -2,7 +2,14 @@
 
 ## Unreleased
 
+Found by running it on Directus, Strapi, Ghost, Uptime Kuma, Wiki.js, Etherpad, NodeBB and Payload.
+
 - Test an app whose start script sets `NODE_OPTIONS`, such as `cross-env NODE_OPTIONS=--no-deprecation next start`. That removed the option which `outage-proof` needs, and the run ended with "Nothing was tested". When the app still starts without it, the run says so.
+- Find the endpoints of Koa apps that build their paths from variables, such as those of Strapi. A run tested only `/` and `/admin`, which do not use the database, and ended with "No problems found".
+- Find endpoints that use a service which the app also uses on its own, for example for scheduled jobs. The first three endpoints were tested, even if none of them used it. An endpoint that keeps its first answer is now also linked to the service.
+- Do not link an endpoint to a service because the app did a job at that moment that it does only once, such as a check for updates.
+- Break a service before its first use also in an app that connects at its very first request, whichever it is. A request to another endpoint made that connection too early, and the app seemed to cope.
+- When no problem was found, but no tested endpoint uses a service that the app connects to, say so.
 - When the start command goes to the background, such as the one of NodeBB, say so, and end the app. It kept running, connected to the database.
 - Do not stop with `Expected ',' or '}' after property value in JSON` when the app writes an event at the moment when it is read.
 

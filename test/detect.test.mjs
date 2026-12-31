@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidates, examples, replacesNodeOptions, scanComparisons, scanSource, scanWrites, startCommand, writeCandidates } from "../src/detect.mjs";
+import { candidates, choose, examples, replacesNodeOptions, scanComparisons, scanSource, scanWrites, startCommand, writeCandidates } from "../src/detect.mjs";
 
 /** Paths found in an app made of these files. */
 function scan(files, find = scanSource) {
@@ -143,10 +143,26 @@ test("names the script to use when there is no start script", () => {
     assert.throws(() => startCommand(cwd), /npx outage-proof -- npm run dev$/);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
+test("records the routes of a Koa router with its prefixes", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "outage-proof-scan-")), routes = JSON.stringify(fileURLToPath(new URL("../src/routes.cjs", import.meta.url)));
+  try {
+    mkdirSync(join(cwd, "node_modules/koa"), { recursive: true });
+    writeFileSync(join(cwd, "node_modules/koa/index.js"), "module.exports = class Koa { use(f) { if (typeof f !== 'function') throw new TypeError(); return this; } };");
+    // What @koa/router gives to the app. A middleware of the router has no methods.
+    writeFileSync(join(cwd, "app.cjs"), `const read = require(${routes})(); const Koa = require("koa"), app = new Koa();
+const stack = [{ path: "/api/articles", methods: ["HEAD", "GET"] }, { path: "/api/articles/:id", methods: ["HEAD", "GET"] }, { path: "/api/articles", methods: ["POST"] }, { path: "/api/orders", methods: ["POST"] }, { path: "([^/]*)", methods: [] }, { path: /x/, methods: ["GET"] }];
+app.use(Object.assign(() => {}, { router: { stack } })).use(() => {}); console.log(JSON.stringify(read()));`);
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath, ["app.cjs"], { cwd, encoding: "utf8" })), ["/api/articles", "/api/articles/:id", "POST /api/articles", "POST /api/orders"]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
 test("notices a start command that sets NODE_OPTIONS, also in a script that it runs", () => {
   const cwd = mkdtempSync(join(tmpdir(), "outage-proof-scan-"));
   try {
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { serve: "cross-env NODE_OPTIONS=--no-deprecation next start", all: "npm run serve", loop: "npm run loop", test: "NODE_OPTIONS=--experimental-vm-modules jest" } }));
     for (const [start, expected] of [["NODE_OPTIONS='--a b' node x.js", true], ["npm run serve", true], ["yarn -s all", true], ["pnpm loop", false], ["node server.js", false], ["node test/serve.js", false]]) assert.equal(replacesNodeOptions(cwd, start), expected, start);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+test("chooses endpoints that may use a service of the app itself, next to others", () => {
+  const probe = (path, ...maybe) => ({ path, healthy: true, status: 200, dependencies: [], maybe });
+  assert.deepEqual(choose([..."abcdef"].map(p => probe(p)).concat(probe("db", "x"))).map(p => p.path), ["a", "db", "b", "c"]);
 });

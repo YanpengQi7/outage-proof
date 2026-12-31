@@ -235,6 +235,21 @@ test("does not take the app's own traffic for that of an endpoint, and keeps a s
   assert.deepEqual(report.map.probes.map(p => [p.path, p.dependencies]), [["/", [key]], ["/slow", []]]);
   assert.deepEqual(report.findings.map(f => [f.kind, f.first, f.paths]), [["long_wait", true, ["/"]]]);
 });
+test("finds the endpoints that use a service which the app also uses on its own, one that keeps its answer included", async () => {
+  const { key, report } = await check(26600, true, undefined, { start: "exec node habits.mjs", env: { HABIT: "poll" }, faults: ["hang"], budgetMs: 3000 });
+  assert.deepEqual(report.map.background, [key]);
+  assert.deepEqual(report.map.probes.filter(p => p.dependencies.length).map(p => p.path).sort(), ["/kept", "/stock"]);
+  assert.deepEqual(report.findings.map(f => [f.kind, f.first, f.paths.sort()]), [["long_wait", false, ["/kept", "/stock"]]]);
+});
+test("does not take a job that the app does once after its start for the use of an endpoint", async () => {
+  const paths = Array.from({ length: 10 }, (_, i) => `/a?${i}`), { key, report } = await check(26610, true, paths, { start: "exec node habits.mjs", env: { HABIT: "update" }, faults: ["down"] });
+  assert.deepEqual(report.map.probes.filter(p => p.dependencies.length), []);
+  assert.deepEqual([report.map.startup, report.scenarios.length, report.findings], [[key], 1, []]);
+});
+test("breaks a service before the first request of all, if that one connects whichever it is", async () => {
+  const { report } = await check(26620, true, ["/a", "/b"], { start: "exec node habits.mjs", env: { HABIT: "connect" }, faults: ["hang"], budgetMs: 3000 });
+  assert.deepEqual(report.findings.map(f => [f.kind, f.first, f.paths]), [["long_wait", true, ["/a"]]]);
+});
 test("reads the events of the app while it writes them", async () => {
   const { report } = await check(26630, true, ["/stock"], { start: "exec node habits.mjs", env: { HABIT: "write" }, faults: ["down"] });
   assert.deepEqual([report.scenarios.length, report.findings], [1, []]);

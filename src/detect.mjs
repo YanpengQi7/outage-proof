@@ -232,7 +232,7 @@ const ASSET = /\.(?:svg|png|ico|jpe?g|gif|webp|avif|css|m?js|map|woff2?|ttf)$/i;
 /** A few endpoints that together cover every dependency, plus some that use none. */
 export function choose(probes, limit = 8) {
   const rank = p => !p.healthy || ((p.status >= 400 || ASSET.test(p.path)) && !p.dependencies.length) ? 9 : p.status < 400 ? 0 : 1;
-  const groups = Object.values(Object.groupBy(probes.filter(p => rank(p) < 9).sort((a, b) => rank(a) - rank(b)), p => [...p.dependencies].sort().join()));
+  const groups = Object.values(Object.groupBy(probes.filter(p => rank(p) < 9).sort((a, b) => rank(a) - rank(b)), p => [...p.dependencies, "", ...p.maybe ?? []].sort().join()));
   const chosen = [];
   for (let i = 0; chosen.length < limit && groups.some(g => g[i]); i++) for (const g of groups) if (g[i] && chosen.length < limit && i < 3) chosen.push(g[i]);
   return chosen;
