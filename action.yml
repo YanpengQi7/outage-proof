@@ -7,6 +7,7 @@ inputs:
   working-directory: { description: Folder of the app, default: . }
   paths: { description: "Endpoints to test, one on each line. Default: found automatically" }
   headers: { description: "Headers to send, one on each line, such as `authorization: Bearer ...`" }
+  port: { description: "Port of the web server to test, if the app opens several. Default: the one that listens on $PORT, or else the first one" }
   faults: { description: "down,hang,stop,slow. Default: down,hang,stop" }
   outage: { description: "How long each outage lasts at least, in seconds. Default: 3" }
   parallel: { description: Copies of the app to run at once }
@@ -24,6 +25,7 @@ runs:
         OP_DIRECTORY: ${{ inputs.working-directory }}
         OP_PATHS: ${{ inputs.paths }}
         OP_HEADERS: ${{ inputs.headers }}
+        OP_PORT: ${{ inputs.port }}
         OP_FAULTS: ${{ inputs.faults }}
         OP_OUTAGE: ${{ inputs.outage }}
         OP_PARALLEL: ${{ inputs.parallel }}
