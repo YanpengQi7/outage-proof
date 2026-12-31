@@ -57,6 +57,8 @@ const unreachable = events => {
   const reached = new Set(events.filter(e => e.type === "reached").map(e => e.service));
   return Object.entries(Object.fromEntries(events.filter(e => e.type === "unreachable" && !reached.has(e.service)).map(e => [e.service, e.code]))).map(([service, code]) => ({ service, code }));
 };
+/** The app can be writing the last line at this moment, so it only counts with its end. */
+const finished = text => text.split("\n").slice(0, -1).filter(Boolean);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function startApp(config) {
@@ -74,7 +76,7 @@ async function startApp(config) {
   });
   closeSync(log);
   running.set(child.pid, dir);
-  const app = { exited: null, control, events: () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
+  const app = { exited: null, control, events: () => finished(readFileSync(join(dir, "events.jsonl"), "utf8")).map(l => JSON.parse(l)), log: () => readFileSync(join(dir, "app.log"), "utf8").slice(-3000) };
   /** Processes that serve requests. There are several in a cluster, and new ones replace those that end. */
   app.servers = () => [...new Set(app.events().filter(e => e.type === "serve").map(e => e.pid))];
   /** Those that ended with an error since then, while the start command may go on. A signal leaves no exit event. */

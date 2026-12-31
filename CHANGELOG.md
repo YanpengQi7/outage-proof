@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Do not stop with `Expected ',' or '}' after property value in JSON` when the app writes an event at the moment when it is read.
+
 ## 0.5.0 (2026-12-31)
 
 - Find more paths that the app only compares with the one of the request: in regular expressions such as `/^\/users\/(\d+)$/`, in lists, `Set`s and `Map`s, in constants, and in a list of routes such as `{ method: "GET", path: "/orders" }`. The name must be defined in the same file.
